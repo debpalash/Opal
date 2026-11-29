@@ -768,7 +768,8 @@ fn applyConfig(key: []const u8, val: []const u8) void {
             state.app.tts_voice_len = val.len;
         }
     } else if (std.mem.eql(u8, key, "tts_speed")) {
-        state.app.tts_speed = std.fmt.parseFloat(f32, val) catch 1.0;
+        const speed = std.fmt.parseFloat(f32, val) catch 1.0;
+        state.app.tts_speed = if (std.math.isFinite(speed)) std.math.clamp(speed, 0.25, 3) else 1;
     } else if (std.mem.eql(u8, key, "kokoro_sid")) {
         const sid = std.fmt.parseInt(u16, val, 10) catch 0;
         @import("../services/voice_backend.zig").kokoro_sid = if (sid <= 53) sid else 53;
@@ -833,7 +834,8 @@ fn applyConfig(key: []const u8, val: []const u8) void {
         const idx = std.fmt.parseInt(usize, val, 10) catch 1;
         state.app.ytdl_format_idx = if (idx < 4) idx else 1;
     } else if (std.mem.eql(u8, key, "drawer_width_px")) {
-        state.app.drawer_width_px = std.fmt.parseFloat(f32, val) catch 480.0;
+        const width = std.fmt.parseFloat(f32, val) catch 480.0;
+        state.app.drawer_width_px = if (std.math.isFinite(width) and width > 0) width else 480.0;
     } else if (std.mem.eql(u8, key, "tmdb_api_key")) {
         var restored_len: usize = 0;
         if (val.len > 0 and loadSecretValue(key, val, &state.app.tmdb.api_key, &restored_len) and restored_len > 0) {
@@ -959,7 +961,7 @@ fn applyConfig(key: []const u8, val: []const u8) void {
         state.app.session_route = std.meta.stringToEnum(@import("router.zig").Route, val) orelse .home;
     } else if (std.mem.eql(u8, key, "session_position")) {
         const pos = std.fmt.parseFloat(f64, val) catch 0;
-        state.app.session_position = if (std.math.isFinite(pos) and pos >= 0) pos else 0;
+        state.app.session_position = if (@import("../player/playback_load_pure.zig").validMediaSeconds(pos)) pos else 0;
     } else if (std.mem.eql(u8, key, "session_paused")) {
         state.app.session_paused = std.mem.eql(u8, val, "1");
     } else if (std.mem.eql(u8, key, "session_speed")) {

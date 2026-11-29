@@ -3023,6 +3023,10 @@ pub fn playDirect(request: PlaybackRequest) void {
         p.source_search_query_len = @min(request.source_search_query.len, p.source_search_query.len);
         @memcpy(p.source_search_query[0..p.source_search_query_len], request.source_search_query[0..p.source_search_query_len]);
         p.setNowPlaying(request.art_url, request.title, request.subtitle);
+        if (request.origin == .podcast) {
+            const enclosure = if (request.history_identity.len > 0) request.history_identity else request.url;
+            @import("podcasts.zig").armNowPlaying(enclosure, request.art_url, request.subtitle, request.title);
+        }
         state.gotoPlayer();
     }
 }

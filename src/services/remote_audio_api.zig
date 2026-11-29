@@ -21,9 +21,13 @@ pub fn apiPodcasts(stream: std.Io.net.Stream, api_path: []const u8, query: []con
         return;
     }
     if (std.mem.eql(u8, api_path, "/podcasts/episodes")) {
-        if (getQueryParam(query, "idx")) |idx_str| {
-            const idx = std.fmt.parseInt(usize, idx_str, 10) catch 0;
-            podcasts_svc.loadEpisodes(idx);
+        const idx = std.fmt.parseInt(usize, getQueryParam(query, "idx") orelse "", 10) catch {
+            sendJsonStatus(stream, "400 Bad Request", "{\"error\":\"show index required\"}");
+            return;
+        };
+        if (!podcasts_svc.startEpisodes(idx, true)) {
+            sendJsonStatus(stream, "404 Not Found", "{\"error\":\"show not found\"}");
+            return;
         }
         sendJson(stream, "{\"ok\":true,\"action\":\"load_episodes\"}");
         return;
@@ -60,7 +64,11 @@ pub fn apiPodcasts(stream: std.Io.net.Stream, api_path: []const u8, query: []con
     };
     defer allocator.destroy(view);
     podcasts_svc.copySnapshot(view);
-    const json_buf = allocator.alloc(u8, @sizeOf(podcasts_svc.Snapshot) * 6 + 8192) catch {
+    // Reserve for published strings and their worst-case JSON escaping.
+    var capacity: usize = 1024 + 128 * (view.result_count + view.episode_count);
+    for (view.results[0..view.result_count]) |*row| capacity += 6 * (row.name_len + row.artist_len);
+    for (view.episodes[0..view.episode_count]) |*row| capacity += 6 * (row.title_len + row.date_len + row.duration_len + row.audio_url_len);
+    const json_buf = allocator.alloc(u8, capacity) catch {
         sendJsonStatus(stream, "503 Service Unavailable", "{\"error\":\"podcast view unavailable\"}");
         return;
     };
@@ -69,12 +77,11 @@ pub fn apiPodcasts(stream: std.Io.net.Stream, api_path: []const u8, query: []con
     w.print("{{\"generation\":{d},\"fetch_error\":{s},\"episodes_failed\":{s},\"results\":[", .{ view.generation, if (view.fetch_error) "true" else "false", if (view.episodes_failed) "true" else "false" }) catch return;
     for (0..view.result_count) |ri| {
         const r = view.results[ri];
-        if (r.name_len == 0) continue;
         if (ri > 0) w.writeAll(",") catch return;
         w.writeAll("{\"name\":\"") catch return;
-        escJsonWrite(&w, r.name[0..r.name_len]);
+        escJsonWrite(&w, txt.safeUtf8(r.name[0..r.name_len]));
         w.writeAll("\",\"artist\":\"") catch return;
-        escJsonWrite(&w, r.artist[0..@min(r.artist_len, r.artist.len)]);
+        escJsonWrite(&w, txt.safeUtf8(r.artist[0..@min(r.artist_len, r.artist.len)]));
         // `art` tells the web client whether to request the cover proxy
         // (/api/podcasts/poster?idx=…) or fall back to a placeholder tile.
         w.writeAll("\",\"art\":") catch return;
@@ -83,15 +90,14 @@ pub fn apiPodcasts(stream: std.Io.net.Stream, api_path: []const u8, query: []con
     }
     w.writeAll("],\"episodes\":[") catch return;
     for (0..view.episode_count) |ei| {
-        const e = view.episodes[ei];
-        if (e.title_len == 0) continue;
+        const e = &view.episodes[ei];
         if (ei > 0) w.writeAll(",") catch return;
         w.writeAll("{\"title\":\"") catch return;
-        escJsonWrite(&w, e.title[0..e.title_len]);
+        escJsonWrite(&w, txt.safeUtf8(e.title[0..e.title_len]));
         w.writeAll("\",\"date\":\"") catch return;
-        escJsonWrite(&w, e.date[0..e.date_len]);
+        escJsonWrite(&w, txt.safeUtf8(e.date[0..e.date_len]));
         w.writeAll("\",\"duration\":\"") catch return;
-        escJsonWrite(&w, e.duration[0..e.duration_len]);
+        escJsonWrite(&w, txt.safeUtf8(e.duration[0..e.duration_len]));
         w.writeAll("\",\"url\":\"") catch return;
         escJsonWrite(&w, e.audio_url[0..@min(e.audio_url_len, e.audio_url.len)]);
         w.writeAll("\"}") catch return;

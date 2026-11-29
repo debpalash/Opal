@@ -93,14 +93,14 @@ const MpvPlaybackSink = struct {
         // through mpv_command_node. This avoids comma/string escaping and,
         // crucially, stores HTTP identity on the playlist entry instead of
         // changing the options of media that is already playing.
-        var option_values: [8 + playback_load.untrusted_file_options.len]c.mpv.mpv_node = undefined;
+        var option_values: [9 + playback_load.untrusted_file_options.len]c.mpv.mpv_node = undefined;
         option_values[0..4].* = .{
             stringNode(user_agent_z.ptr),
             stringNode(header_fields_z.ptr),
             stringNode(options.cache_pause_initial.ptr),
             stringNode(options.network_timeout.ptr),
         };
-        var option_keys: [8 + playback_load.untrusted_file_options.len][*c]u8 = undefined;
+        var option_keys: [9 + playback_load.untrusted_file_options.len][*c]u8 = undefined;
         option_keys[0..4].* = .{
             @constCast("user-agent"),
             @constCast("http-header-fields"),
@@ -126,7 +126,14 @@ const MpvPlaybackSink = struct {
             option_keys[option_count] = @constCast("ytdl-format");
             option_count += 1;
         }
-        if (options.untrusted) for (playback_load.untrusted_file_options) |kv| {
+        if (options.direct_episode) {
+            // An RSS enclosure already identifies the media. Retry temporary HTTP
+            // failures, then surface a missing file without invoking yt-dlp.
+            option_keys[option_count] = @constCast("stream-lavf-o");
+            option_values[option_count] = stringNode("reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1,reconnect_on_http_error=%11%408,429,5xx");
+            option_count += 1;
+        }
+        if (options.untrusted or options.direct_episode) for (playback_load.untrusted_file_options) |kv| {
             option_values[option_count] = stringNode(kv[1].ptr);
             option_keys[option_count] = @constCast(kv[0].ptr);
             option_count += 1;
@@ -387,6 +394,9 @@ pub const MediaPlayer = struct {
     source_search_query: [256]u8 = @splat(0),
     source_search_query_len: usize = 0,
     allow_source_fallback: bool = true,
+    pending_episode_http_status: ?u16 = null,
+    missing_episode_http_status: ?u16 = null,
+    requested_alternate_serial: std.atomic.Value(u64) = .init(0),
     mpv_ctx: *c.mpv.mpv_handle,
     mpv_gl: ?*c.mpv.mpv_render_context,
     /// Front buffer: the last frame the render worker finished. Read by the
@@ -859,7 +869,10 @@ pub const MediaPlayer = struct {
         self.plugin_resume_secs = null;
         self.source_search_query = @splat(0);
         self.source_search_query_len = 0;
+        self.requested_alternate_serial = .init(0);
         self.allow_source_fallback = true;
+        self.pending_episode_http_status = null;
+        self.missing_episode_http_status = null;
         self.lifetime_id = next_player_lifetime_id.fetchAdd(1, .monotonic);
         self.texture = null;
         self.gpu = null;
@@ -1669,6 +1682,8 @@ pub const MediaPlayer = struct {
         // options before this runs (see the torrent readiness gate below).
         self.last_good_pos_secs = 0.0;
         self.playback_origin = request.origin;
+        self.pending_episode_http_status = null;
+        self.missing_episode_http_status = null;
         self.queue_item_id = if (request.origin == .queue) request.queue_item_id else -1;
         if (request.origin != .torrent) {
             self.releaseMemoryTorrent();
@@ -1863,7 +1878,10 @@ pub const MediaPlayer = struct {
         }
         var sink: MpvPlaybackSink = .{ .ctx = self.mpv_ctx };
         var prepared = request;
-        if (request.mode == .replace) prepared.audio_only = self.audio_only_intent;
+        if (request.mode == .replace) {
+            prepared.audio_only = self.audio_only_intent;
+            if (self.playback_origin == .podcast) prepared.origin = .podcast;
+        }
         _ = playback_load.dispatch(&sink, prepared);
     }
 
@@ -2097,6 +2115,57 @@ pub const MediaPlayer = struct {
         self.loading_label_len = label.len;
     }
 
+    pub fn hasAlternateSource(self: *const MediaPlayer) bool {
+        return self.fallback_url_len > 0 and self.fallback_recovery.armed;
+    }
+
+    pub fn alternateLabel(self: *const MediaPlayer) []const u8 {
+        if (!self.hasAlternateSource()) return "";
+        return if (self.playback_origin == .podcast and std.mem.startsWith(u8, self.fallback_url[0..self.fallback_url_len], "https://archive.org/download/"))
+            "Play archived recording"
+        else
+            "Try alternate source";
+    }
+
+    pub fn missingEpisode(self: *const MediaPlayer) bool {
+        return self.playback_origin == .podcast and self.missing_episode_http_status != null;
+    }
+
+    fn missingEpisodeMessage(self: *const MediaPlayer) []const u8 {
+        return if (self.missing_episode_http_status == 410) "The publisher’s audio file is missing (HTTP 410)." else "The publisher’s audio file is missing (HTTP 404).";
+    }
+
+    pub fn tryAlternateSource(self: *MediaPlayer) bool {
+        if (self.fallback_url_len == 0 or !self.fallback_recovery.takeOnFailure()) return false;
+        self.pending_episode_http_status = null;
+        self.missing_episode_http_status = null;
+        self.load_error_len = 0;
+        const fallback_len = self.fallback_url_len;
+        @memcpy(self.current_url[0..fallback_len], self.fallback_url[0..fallback_len]);
+        self.current_url_len = fallback_len;
+        if (self.fallback_url_2_len > 0) {
+            @memcpy(self.fallback_url[0..self.fallback_url_2_len], self.fallback_url_2[0..self.fallback_url_2_len]);
+            self.fallback_url_len = self.fallback_url_2_len;
+            self.fallback_url_2_len = 0;
+            self.fallback_recovery.arm(true);
+        } else {
+            self.fallback_url_len = 0;
+        }
+        self.resume_seeked = false;
+        self.is_loading = true;
+        const label = "Trying compatible stream…";
+        @memcpy(self.loading_label[0..label.len], label);
+        self.loading_label_len = label.len;
+        logs.pushLog("info", "player", "Primary stream failed; trying compatible fallback", false);
+        self.commitPlayback(.{
+            .url = self.current_url[0..self.current_url_len],
+            .user_agent = self.current_user_agent[0..self.current_user_agent_len],
+            .prepared_header_fields = self.current_header_fields[0..self.current_header_fields_len],
+            .loopback_stream = self.current_loopback_stream,
+        });
+        return true;
+    }
+
     /// Retry the current logical item without losing its owner, credential-free
     /// history identity, provider deep link, HTTP identity, or loopback policy.
     /// The desktop and remote player both use this seam so a retry behaves the
@@ -2120,7 +2189,7 @@ pub const MediaPlayer = struct {
             state.app.active_player_idx = previous;
             return true;
         }
-        if (self.current_url_len == 0) return false;
+        if (self.current_url_len == 0 or self.missingEpisode()) return false;
         const resume_at = playback_load.saneResumePosition(self.last_seen_pos);
 
         var url: [MAX_LOAD_URL]u8 = undefined;
@@ -2215,7 +2284,7 @@ pub const MediaPlayer = struct {
         const playback = self.playbackSnapshot();
         const pos = playback.time_pos;
         const dur = playback.duration;
-        if (!(pos > 1 and dur > 5)) return null;
+        if (!playback_load.validMediaSeconds(pos) or !playback_load.validMediaSeconds(dur) or pos <= 1 or dur <= 5) return null;
 
         const identity = if (self.history_identity_len > 0)
             self.history_identity[0..self.history_identity_len]
@@ -2247,6 +2316,7 @@ pub const MediaPlayer = struct {
         // request. It neither depends on the local DB finishing its cold load
         // nor inherits "restore last session paused" semantics.
         if (self.provider_resume_position) |position| {
+            if (!playback_load.validMediaSeconds(position)) return;
             var command: [80]u8 = undefined;
             const seek = @import("opal-fmt").bufPrintZ(&command, "seek {d:.3} absolute", .{position}) catch return;
             // FILE_LOADED can precede seek readiness. Preserve the provider
@@ -2279,9 +2349,10 @@ pub const MediaPlayer = struct {
         if (self.restore_session_position) |position| {
             self.restore_session_position = null;
             var paused: c_int = if (self.restore_session_paused) 1 else 0;
-            var speed = self.restore_session_speed;
+            var speed = if (std.math.isFinite(self.restore_session_speed) and self.restore_session_speed > 0) self.restore_session_speed else 1.0;
             _ = c.mpv.mpv_set_property(self.mpv_ctx, "pause", c.mpv.MPV_FORMAT_FLAG, &paused);
             _ = c.mpv.mpv_set_property(self.mpv_ctx, "speed", c.mpv.MPV_FORMAT_DOUBLE, &speed);
+            if (!playback_load.validMediaSeconds(position)) return;
             var command: [80]u8 = undefined;
             const seek = @import("opal-fmt").bufPrintZ(&command, "seek {d:.3} absolute", .{position}) catch return;
             _ = c.mpv.mpv_command_string(self.mpv_ctx, seek.ptr);
@@ -2311,7 +2382,7 @@ pub const MediaPlayer = struct {
         // effectively finished (see watch_history_pure thresholds).
         var dur: f64 = 0;
         _ = c.mpv.mpv_get_property(self.mpv_ctx, "duration", c.mpv.MPV_FORMAT_DOUBLE, &dur);
-        if (@import("watch_history_pure.zig").resumeEligible(saved_pos, dur)) {
+        if (playback_load.validMediaSeconds(saved_pos) and @import("watch_history_pure.zig").resumeEligible(saved_pos, dur)) {
             var seek_buf: [64]u8 = undefined;
             const seek_cmd = @import("opal-fmt").bufPrintZ(&seek_buf, "seek {d:.1} absolute", .{saved_pos}) catch return;
             _ = c.mpv.mpv_command_string(self.mpv_ctx, seek_cmd.ptr);
@@ -2325,14 +2396,14 @@ pub const MediaPlayer = struct {
 
     pub fn setLoopA(self: *MediaPlayer) void {
         var pos: f64 = 0;
-        _ = c.mpv.mpv_get_property(self.mpv_ctx, "time-pos", c.mpv.MPV_FORMAT_DOUBLE, &pos);
+        if (c.mpv.mpv_get_property(self.mpv_ctx, "time-pos", c.mpv.MPV_FORMAT_DOUBLE, &pos) < 0 or !playback_load.validMediaSeconds(pos)) return;
         self.loop_a = pos;
         _ = c.mpv.mpv_set_property(self.mpv_ctx, "ab-loop-a", c.mpv.MPV_FORMAT_DOUBLE, &self.loop_a);
     }
 
     pub fn setLoopB(self: *MediaPlayer) void {
         var pos: f64 = 0;
-        _ = c.mpv.mpv_get_property(self.mpv_ctx, "time-pos", c.mpv.MPV_FORMAT_DOUBLE, &pos);
+        if (c.mpv.mpv_get_property(self.mpv_ctx, "time-pos", c.mpv.MPV_FORMAT_DOUBLE, &pos) < 0 or !playback_load.validMediaSeconds(pos)) return;
         self.loop_b = pos;
         _ = c.mpv.mpv_set_property(self.mpv_ctx, "ab-loop-b", c.mpv.MPV_FORMAT_DOUBLE, &self.loop_b);
     }
@@ -2582,7 +2653,7 @@ pub const MediaPlayer = struct {
 
     /// Export A-B loop segment to file using ffmpeg (background thread).
     pub fn exportClip(self: *MediaPlayer) void {
-        if (self.loop_a < 0 or self.loop_b < 0 or self.loop_b <= self.loop_a) {
+        if (!playback_load.validMediaSeconds(self.loop_a) or !playback_load.validMediaSeconds(self.loop_b) or self.loop_b <= self.loop_a) {
             state.showToast("Set A-B loop first (L key)");
             return;
         }
@@ -3300,12 +3371,16 @@ pub fn updateTorrentBackgroundTasks() void {
     }
 
     for (state.app.players.items) |p| {
+        const alternate_serial = p.requested_alternate_serial.swap(0, .acq_rel);
+        if (alternate_serial != 0 and alternate_serial == p.load_serial and p.load_error_len > 0) _ = p.tryAlternateSource();
         // PUMP MPV EVENTS
         while (true) {
             const ev = c.mpv.mpv_wait_event(p.mpv_ctx, 0);
             if (ev.*.event_id == c.mpv.MPV_EVENT_NONE) break;
 
             if (ev.*.event_id == c.mpv.MPV_EVENT_START_FILE) {
+                p.pending_episode_http_status = null;
+                p.missing_episode_http_status = null;
                 p.provider = .mpv;
                 // Do not show the previous item's time/size while the new file
                 // is opening, and do not misclassify its first timestamp as a
@@ -3410,39 +3485,14 @@ pub fn updateTorrentBackgroundTasks() void {
                 // once mpv says playback actually started.
                 p.fallback_recovery.playbackStarted();
             } else if (ev.*.event_id == c.mpv.MPV_EVENT_END_FILE) {
-                const ended = @as(*c.mpv.mpv_event_end_file, @ptrCast(@alignCast(ev.*.data)));
+                const ended = @as(*c.mpv.mpv_event_end_file, @ptrCast(@alignCast(ev.*.data orelse continue)));
                 if (ended.reason == c.mpv.MPV_END_FILE_REASON_ERROR) {
                     // Server/library adapters may provide one alternate URL for
                     // the same logical item (another media version or the
                     // server's generic direct stream). Preserve the stable
                     // identity, headers, resume point and player surface while
                     // retrying it, and never loop after that second attempt.
-                    if (p.allow_source_fallback and p.fallback_url_len > 0 and p.fallback_recovery.takeOnFailure()) {
-                        const fallback_len = p.fallback_url_len;
-                        @memcpy(p.current_url[0..fallback_len], p.fallback_url[0..fallback_len]);
-                        p.current_url_len = fallback_len;
-                        if (p.fallback_url_2_len > 0) {
-                            @memcpy(p.fallback_url[0..p.fallback_url_2_len], p.fallback_url_2[0..p.fallback_url_2_len]);
-                            p.fallback_url_len = p.fallback_url_2_len;
-                            p.fallback_url_2_len = 0;
-                            p.fallback_recovery.arm(true);
-                        } else {
-                            p.fallback_url_len = 0;
-                        }
-                        p.resume_seeked = false;
-                        p.is_loading = true;
-                        const label = "Trying compatible stream…";
-                        @memcpy(p.loading_label[0..label.len], label);
-                        p.loading_label_len = label.len;
-                        logs.pushLog("info", "player", "Primary stream failed; trying compatible fallback", false);
-                        p.commitPlayback(.{
-                            .url = p.current_url[0..p.current_url_len],
-                            .user_agent = p.current_user_agent[0..p.current_user_agent_len],
-                            .prepared_header_fields = p.current_header_fields[0..p.current_header_fields_len],
-                            .loopback_stream = p.current_loopback_stream,
-                        });
-                        continue;
-                    }
+                    if (p.allow_source_fallback and p.tryAlternateSource()) continue;
                     const identity = p.history_identity[0..p.history_identity_len];
                     if (std.mem.startsWith(u8, identity, "opal://jellyfin/video/") and p.beginServerRecovery()) {
                         const p_idx: usize = for (state.app.players.items, 0..) |candidate, idx| {
@@ -3488,7 +3538,7 @@ pub fn updateTorrentBackgroundTasks() void {
 
                     const detail = std.mem.span(c.mpv.mpv_error_string(ended.@"error"));
                     var error_buf: [256]u8 = undefined;
-                    const message = std.fmt.bufPrint(&error_buf, "Could not play this media: {s}", .{detail}) catch "Could not play this media";
+                    const message = if (p.missingEpisode()) p.missingEpisodeMessage() else std.fmt.bufPrint(&error_buf, "Could not play this media: {s}", .{detail}) catch "Could not play this media";
                     p.setLoadError(message);
                 }
                 if (ended.reason != c.mpv.MPV_END_FILE_REASON_EOF) continue;
@@ -3593,7 +3643,7 @@ pub fn updateTorrentBackgroundTasks() void {
                 // Update cached property mirrors so the render hot path avoids
                 // per-frame synchronous IPC (A4). data may be NULL/NONE when the
                 // property is currently unavailable.
-                const pc = @as(*c.mpv.mpv_event_property, @ptrCast(@alignCast(ev.*.data)));
+                const pc = @as(*c.mpv.mpv_event_property, @ptrCast(@alignCast(ev.*.data orelse continue)));
                 const pname = if (pc.*.name != null) std.mem.span(pc.*.name) else "";
                 if (std.mem.eql(u8, pname, "pause")) {
                     if (pc.*.format == c.mpv.MPV_FORMAT_FLAG and pc.*.data != null) {
@@ -3649,7 +3699,7 @@ pub fn updateTorrentBackgroundTasks() void {
                 } else if (std.mem.eql(u8, pname, "time-pos")) {
                     if (pc.*.format == c.mpv.MPV_FORMAT_DOUBLE and pc.*.data != null) {
                         const newpos = @as(*f64, @ptrCast(@alignCast(pc.*.data))).*;
-                        if (newpos >= 0) {
+                        if (playback_load.validMediaSeconds(newpos)) {
                             // Co-watcher rewind detect: a backward jump > 5s, fired
                             // even during silent stretches. Active player only
                             // (pointer identity, bounds-guarded).
@@ -3719,7 +3769,8 @@ pub fn updateTorrentBackgroundTasks() void {
                         }
                     }
                 } else if (std.mem.eql(u8, pname, "duration")) {
-                    p.cached_duration = eventDouble(pc, 0);
+                    const seconds = eventDouble(pc, 0);
+                    p.cached_duration = if (playback_load.validMediaSeconds(seconds)) seconds else 0;
                 } else if (std.mem.eql(u8, pname, "volume")) {
                     const value = eventDouble(pc, 100);
                     p.cached_volume = value;
@@ -3767,11 +3818,31 @@ pub fn updateTorrentBackgroundTasks() void {
                     p.maybeNotifyHwdecFallback();
                 }
             } else if (ev.*.event_id == c.mpv.MPV_EVENT_LOG_MESSAGE) {
-                const log_msg = @as(*c.mpv.mpv_event_log_message, @ptrCast(@alignCast(ev.*.data)));
+                const log_msg = @as(*c.mpv.mpv_event_log_message, @ptrCast(@alignCast(ev.*.data orelse continue)));
                 const prefix = if (log_msg.*.prefix != null) std.mem.span(log_msg.*.prefix) else "mpv";
                 const level = if (log_msg.*.level != null) std.mem.span(log_msg.*.level) else "info";
                 const text = if (log_msg.*.text != null) std.mem.span(log_msg.*.text) else "";
                 const is_err = std.mem.eql(u8, level, "error") or std.mem.eql(u8, level, "fatal") or std.mem.eql(u8, level, "warn");
+                if (p.playback_origin == .podcast) {
+                    const line = std.mem.trim(u8, text, " \t\r\n");
+                    if (std.mem.eql(u8, prefix, "ffmpeg")) {
+                        const msg = std.mem.cutPrefix(u8, line, "http: HTTP error ") orelse std.mem.cutPrefix(u8, line, "https: HTTP error ");
+                        if (msg) |status| {
+                            const code = status[0 .. std.mem.indexOfScalar(u8, status, ' ') orelse status.len];
+                            p.pending_episode_http_status = if (std.mem.eql(u8, code, "404")) 404 else if (std.mem.eql(u8, code, "410")) 410 else null;
+                        }
+                    } else if (std.mem.eql(u8, prefix, "stream")) {
+                        if (std.mem.cutPrefix(u8, line, "Failed to open ")) |target| {
+                            const url = std.mem.cutSuffix(u8, target, ".") orelse target;
+                            if (p.pending_episode_http_status != null and std.mem.eql(u8, url, p.current_url[0..p.current_url_len])) {
+                                p.missing_episode_http_status = p.pending_episode_http_status;
+                                // mpv can deliver the failure event before its diagnostic messages.
+                                if (p.load_error_len > 0) p.setLoadError(p.missingEpisodeMessage());
+                            }
+                            p.pending_episode_http_status = null;
+                        }
+                    }
+                }
                 logs.pushLog(level, prefix, text, is_err);
             }
         }
@@ -4171,6 +4242,11 @@ pub var vis_style: vis.Style = .bars;
 fn applyVisualizer(p: *MediaPlayer) void {
     if (!vis.filtersAvailable(@import("../core/platform_pure.zig").mobile)) return;
     if (!vis.shouldApply(vis_style, state.app.is_headless, p.vis_applied)) return;
+    // Installing lavfi-complex on an open file makes mpv seek to rebuild its
+    // audio and video chains. A server without range support can lose the
+    // buffered audio and leave playback stalled at the first timestamp.
+    var seekable: c_int = 0;
+    if (c.mpv.mpv_get_property(p.mpv_ctx, "seekable", c.mpv.MPV_FORMAT_FLAG, &seekable) < 0 or seekable == 0) return;
 
     // The accent tints the gradient. It reaches ffmpeg as three DECIMAL NUMBERS,
     // not a string — a u8 can only render as 0-255, so a theme colour has no way to

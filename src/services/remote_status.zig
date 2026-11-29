@@ -86,7 +86,7 @@ pub fn build(buf: []u8) []const u8 {
     const raw_rating: f64 = @floatCast(player.loading_rating);
     const rating = std.math.clamp(finite(raw_rating, 0), 0, 10);
     const load_error = txt.safeUtf8(player.load_error[0..@min(player.load_error_len, player.load_error.len)]);
-    const retryable = load_error.len > 0 and (player.current_url_len > 0 or player.plugin_retry_pending);
+    const retryable = load_error.len > 0 and !player.missingEpisode() and (player.current_url_len > 0 or player.plugin_retry_pending);
 
     w.print("{{\"active\":{s},\"pos\":{d:.1},\"dur\":{d:.1},\"vol\":{d:.0},\"paused\":{s},\"loading\":{s},\"buffering\":{s},\"recovering\":{s},\"error\":\"", .{
         if (active) "true" else "false",
@@ -103,6 +103,8 @@ pub fn build(buf: []u8) []const u8 {
     // Playback stages expose actionable progress without revealing URLs.
     wire.writeJsonString(&w, title);
     const stage: []const u8 = if (load_error.len > 0) "Stopped" else if (player.plugin_retry_pending and loading) "Resolving source" else if (buffering) "Buffering" else if (loading) "Connecting" else if (playback.paused) "Paused" else "Playing";
+    w.print("\",\"podcast\":{s},\"alternate_label\":\"", .{if (player.playback_origin == .podcast) "true" else "false"}) catch return buf[0..0];
+    wire.writeJsonString(&w, player.alternateLabel());
     w.print("\",\"can_choose_source\":{s},\"source_fallback\":{s},\"stage\":\"{s}", .{ if (player.source_search_query_len > 0) "true" else "false", if (player.allow_source_fallback) "true" else "false", stage }) catch return buf[0..0];
     w.writeAll("\",\"source_query\":\"") catch return buf[0..0];
     wire.writeJsonString(&w, player.source_search_query[0..player.source_search_query_len]);

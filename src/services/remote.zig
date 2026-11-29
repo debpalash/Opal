@@ -4650,7 +4650,7 @@ fn apiPlayerSnapshot(stream: std.Io.net.Stream, ap: *player.MediaPlayer, players
     const aspect = if (aspect_c != null) std.mem.span(aspect_c) else "-1";
     const active_device = if (device_c != null) std.mem.span(device_c) else "auto";
     const load_error = txt.safeUtf8(ap.load_error[0..@min(ap.load_error_len, ap.load_error.len)]);
-    const retryable = load_error.len > 0 and (ap.current_url_len > 0 or ap.plugin_retry_pending);
+    const retryable = load_error.len > 0 and !ap.missingEpisode() and (ap.current_url_len > 0 or ap.plugin_retry_pending);
 
     w.writeAll("{\"state\":{\"title\":\"") catch return;
     const title = if (ap.np_title_len > 0)
@@ -4923,6 +4923,17 @@ fn apiPlayerAction(stream: std.Io.net.Stream, ap: *player.MediaPlayer, query: []
                 sendJsonStatus(stream, "409 Conflict", "{\"error\":\"Search for this title to choose a source\"}");
                 return;
             }
+        },
+        .try_alternate => {
+            if (ap.load_error_len == 0 or !ap.hasAlternateSource()) {
+                if (players_locked.*) {
+                    players_locked.* = false;
+                    state.players_mutex.unlock();
+                }
+                sendJsonStatus(stream, "409 Conflict", "{\"error\":\"no alternate source available\"}");
+                return;
+            }
+            ap.requested_alternate_serial.store(ap.load_serial, .release);
         },
         .source_fallback => |enabled| ap.allow_source_fallback = enabled,
         .cancel_current => ap.cancelCurrentLoad(),

@@ -47,7 +47,7 @@ def test_feature_store_snapshots():
     checks = {
         "podcast generation": "publication_gen" in podcasts and "pub const Snapshot" in podcasts,
         "podcast desktop snapshot": "const view = podcasts.snapshot();" in podcasts_ui
-            and "renderResults(&view)" in podcasts_ui and "renderEpisodes(&view)" in podcasts_ui,
+            and "renderResults(view)" in podcasts_ui and "renderEpisodes(view)" in podcasts_ui,
         "podcast service is UI-free": '@import("dvui")' not in podcasts
             and 'ui/' not in "\n".join(
                 line for line in podcasts.splitlines() if line.lstrip().startswith("const ")

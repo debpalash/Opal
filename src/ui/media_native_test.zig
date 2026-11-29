@@ -48,7 +48,7 @@ test "Native media offline SDL fixture: wallpaper preview reuses its decoder acr
 }
 var fixture_player: ?*player.MediaPlayer = null;
 var draw_count: usize = 0;
-var mode: enum { dock, player, more, playlist, torrent, youtube } = .dock;
+var mode: enum { dock, player, more, playlist, torrent, youtube, podcast_missing } = .dock;
 
 fn field(buffer: []u8, len: *usize, value: []const u8) void {
     len.* = @min(buffer.len, value.len);
@@ -182,6 +182,11 @@ fn setup() !void {
 
     field(&p.np_title, &p.np_title_len, "An exceptionally long audiobook episode title with international text 日本語");
     field(&p.np_subtitle, &p.np_subtitle_len, "A very long publisher and series subtitle that must stay clear of transport controls");
+    if (mode == .podcast_missing) {
+        p.playback_origin = .podcast;
+        p.missing_episode_http_status = 404;
+        field(&p.load_error, &p.load_error_len, "The publisher’s audio file is missing (HTTP 404).");
+    }
     state.app.ui_scale = 1;
     state.app.active_player_idx = 0;
     state.app.show_cell_overlay = true;
@@ -208,6 +213,10 @@ fn cleanup() void {
 
 fn draw() !void {
     draw_count += 1;
+    if (mode == .podcast_missing) {
+        @import("components.zig").beginFrame();
+        return @import("grid.zig").renderGrid();
+    }
     var panel = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_app) });
     defer panel.deinit();
     _ = dvui.label(@src(), "{s}", .{if (mode == .torrent) "Synthetic cached transfer UI fixture — no torrent session" else "Offline media layout fixture"}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary), .padding = dvui.Rect.all(16) });
@@ -259,7 +268,7 @@ test "Native media offline SDL fixture" {
         return;
     }
     for ([_][2]u32{ .{ 1360, 850 }, .{ 640, 800 } }) |size| {
-        for ([_]@TypeOf(mode){ .dock, .player, .more, .playlist, .torrent, .youtube }) |view| {
+        for ([_]@TypeOf(mode){ .dock, .player, .more, .playlist, .torrent, .youtube, .podcast_missing }) |view| {
             if (clock.getenv("OPAL_MEDIA_CASE")) |only| {
                 var cases = std.mem.splitScalar(u8, only, ',');
                 var selected = false;

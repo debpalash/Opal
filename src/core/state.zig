@@ -1162,7 +1162,7 @@ pub const AppState = struct {
         // anonymous playback entry mpv would leave behind. Position itself is
         // NOT stored here — watch_history already owns it, keyed by np_url.
         // Written and read on the UI thread only (playEpisode + the frame tick).
-        np_url: [512]u8 = std.mem.zeroes([512]u8),
+        np_url: [podcasts_pure.max_enclosure_url]u8 = @splat(0),
         np_url_len: usize = 0,
         np_title: [200]u8 = std.mem.zeroes([200]u8),
         np_title_len: usize = 0,

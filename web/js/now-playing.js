@@ -74,7 +74,13 @@ function applyStatus(d){
   $('np-retry').hidden = !error || !d.retryable;
   $('np-retry').disabled = retryPending || !d.retryable;
   if ($('np-choose-source')) $('np-choose-source').hidden = !error || !d.can_choose_source;
-  if ($('np-source-fallback')) $('np-source-fallback').checked = d.source_fallback !== false;
+  $('np-back-episodes').hidden = !error || !d.podcast;
+  $('np-alternate').hidden = !error || !d.alternate_label;
+  setStatusText('np-alternate', d.alternate_label || 'Try alternate source');
+  if ($('np-source-fallback')) {
+    $('np-source-fallback').checked = d.source_fallback !== false;
+    $('np-source-fallback').parentElement.hidden = !active || !!error || !d.alternate_label;
+  }
 
   const meta = [];
   if (active) {
@@ -465,6 +471,14 @@ async function loadPlayerTools(force){
   if (!$('player-tools').hidden) playerToolsWatch = setTimeout(() => loadPlayerTools(false), 2500);
 }
 
+$('np-back-episodes').onclick = () => openPage('podcasts');
+$('np-alternate').onclick = async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try { await apiMutation('/player/action?action=try_alternate'); }
+  catch (error) { toast(error?.message || 'Could not play the alternate source'); }
+  finally { button.disabled = false; }
+};
 if ($('np-choose-source')) $('np-choose-source').onclick = async () => {
   const button = $('np-choose-source');
   button.disabled = true;

@@ -696,10 +696,16 @@ pub fn renderGrid() !void {
                         .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = theme.spacing.lg },
                     });
 
-                    components.toggleRow(@src(), "Try alternate sources automatically", "Only compatible sources for the same item", &p.allow_source_fallback);
                     var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5 });
                     defer actions.deinit();
-                    if (components.actionButton(@src(), "Try again", .primary, i + 5604)) {
+                    if (p.hasAlternateSource()) {
+                        if (components.actionButton(@src(), p.alternateLabel(), .primary, i + 5607)) _ = p.tryAlternateSource();
+                    }
+                    if (p.playback_origin == .podcast and components.actionButton(@src(), "Back to episodes", .secondary, i + 5608)) {
+                        state.app.fullscreen_player_idx = null;
+                        state.navigateToTab(.Podcasts);
+                    }
+                    if (!p.missingEpisode() and components.actionButton(@src(), "Try again", .primary, i + 5604)) {
                         _ = p.retryCurrentLoad();
                     }
                     if (p.source_search_query_len > 0 and components.actionButton(@src(), "Choose another source", .secondary, i + 5606)) {
