@@ -190,6 +190,14 @@ fn renderResults(view: *const Snapshot) void {
     }
 }
 
+// Keep the list viewport alive while the player owns the window.
+var episode_scroll: dvui.ScrollInfo = .{};
+pub fn episodeScrollYForTest() f32 {
+    return episode_scroll.viewport.y;
+}
+var scroll_selection: ?u64 = null;
+var scroll_offset: usize = 0;
+
 fn renderEpisodes(view: *const Snapshot) void {
     // Header: back button + show title.
     {
@@ -261,7 +269,12 @@ fn renderEpisodes(view: *const Snapshot) void {
         if (view.episodes_failed) _ = dvui.label(@src(), "Refresh failed; showing saved episodes", .{}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.danger) });
     }
 
-    var scroll = dvui.scrollArea(@src(), .{}, .{
+    if (view.episode_selection != scroll_selection or view.episode_offset != scroll_offset) {
+        episode_scroll = .{};
+        scroll_selection = view.episode_selection;
+        scroll_offset = view.episode_offset;
+    }
+    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &episode_scroll }, .{
         .expand = .both,
         .background = true,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),

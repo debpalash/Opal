@@ -36,6 +36,15 @@ pub fn setLoadingFixtureForTest(enabled: bool) void {
     state.app.podcasts.is_loading.store(enabled, .release);
 }
 
+pub fn setEpisodeFeedForTest(xml: []const u8) bool {
+    if (!@import("builtin").is_test) @compileError("Offline episode fixture only");
+    setLoadingFixtureForTest(true);
+    state.app.podcasts.selected_idx = 0;
+    copyField(&state.app.podcasts.selected_name, &state.app.podcasts.selected_name_len, "Archive");
+    episode_selection +%= 1;
+    return publishEpisodes(episode_request.current(), xml);
+}
+
 const alloc = @import("../core/alloc.zig").allocator;
 
 const agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0";
@@ -58,6 +67,7 @@ var search_request: LatestRequest = .{};
 var publication_gen: u64 = 0;
 var episode_body: ?[]u8 = null;
 var episode_offset: usize = 0;
+var episode_selection: u64 = 0;
 var episode_total: usize = 0;
 var selected_feed: [300]u8 = undefined;
 var selected_feed_len: usize = 0;
@@ -78,6 +88,7 @@ pub const Snapshot = struct {
     episodes: [200]pure.Episode,
     episode_count: usize,
     episode_offset: usize,
+    episode_selection: u64,
     episode_total: usize,
     selected_idx: ?usize,
     selected_name: [160]u8,
@@ -118,6 +129,7 @@ fn copySnapshotLocked(out: *Snapshot, copy_rows: bool) void {
         @memcpy(out.episodes[0..out.episode_count], state.app.podcasts.episodes[0..out.episode_count]);
     }
     out.episode_offset = episode_offset;
+    out.episode_selection = episode_selection;
     out.episode_total = episode_total;
     out.selected_idx = state.app.podcasts.selected_idx;
     out.selected_name = state.app.podcasts.selected_name;
@@ -581,6 +593,7 @@ pub fn startEpisodes(idx: usize, reset_retry: bool) bool {
     }
     state.app.podcasts.selected_idx = idx;
     if (reset_retry) {
+        episode_selection +%= 1;
         if (episode_body) |body| alloc.free(body);
         episode_body = null;
         episode_offset = 0;
