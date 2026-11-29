@@ -20,7 +20,45 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if urlsplit(self.path).path == '/feed.xml':
+        if self.path == '/rotating.xml':
+            ticket = self.server.audio_ticket
+            body = (f'<rss><channel><title>Field Notes</title><item>'
+                    f'<guid isPermaLink="false">field-notes-17</guid>'
+                    f'<title>Inside the listening room</title><pubDate>Wed, 12 Mar 2025 10:00:00 GMT</pubDate>'
+                    f'<itunes:duration>120</itunes:duration>'
+                    f'<enclosure type="audio/wav" url="{self.server.base}/recording.wav?ticket={ticket}"/>'
+                    f'</item></channel></rss>').encode()
+            kind = 'application/rss+xml'
+        elif urlsplit(self.path).path == '/recording.wav':
+            if self.path.partition('?ticket=')[2] != self.server.audio_ticket:
+                self.send_error(403)
+                return
+            self.server.accepted_ticket = self.server.audio_ticket
+            output = io.BytesIO()
+            with wave.open(output, 'wb') as wav:
+                wav.setparams((1, 1, 8000, 0, 'NONE', ''))
+                wav.writeframes(bytes([128]) * (120 * 8000))
+            data = output.getvalue()
+            start = 0
+            range_header = self.headers.get('Range')
+            if range_header:
+                start = int(range_header.removeprefix('bytes=').partition('-')[0])
+                if start >= len(data):
+                    self.send_error(416)
+                    return
+            self.send_response(206 if range_header else 200)
+            self.send_header('Content-Type', 'audio/wav')
+            self.send_header('Accept-Ranges', 'bytes')
+            if range_header:
+                self.send_header('Content-Range', f'bytes {start}-{len(data)-1}/{len(data)}')
+            self.send_header('Content-Length', str(len(data) - start))
+            self.end_headers()
+            try:
+                self.wfile.write(data[start:])
+            except (ConnectionResetError, BrokenPipeError):
+                pass
+            return
+        elif urlsplit(self.path).path == '/feed.xml':
             base = self.server.base
             body = (f"<rss><channel><title>Fixture podcast</title><item><title>Fixture episode</title>"
                     f"<enclosure url='{base}/cover.jpg' type='image/jpeg'/>"
@@ -73,6 +111,8 @@ class CategoryActions(unittest.TestCase):
     def setUp(self):
         self.fixture = ThreadingHTTPServer(('127.0.0.1', 0), Fixture)
         self.fixture.base = f'http://127.0.0.1:{self.fixture.server_port}'
+        self.fixture.audio_ticket = 'first-' + 'a' * 3000
+        self.fixture.accepted_ticket = None
         self.fixture.missing_requests = 0
         self.fixture.temporary_requests = 0
         threading.Thread(target=self.fixture.serve_forever, daemon=True).start()
@@ -175,6 +215,32 @@ class CategoryActions(unittest.TestCase):
         url = self.play_test_feed('/long.xml')
         self.assertEqual(url, self.fixture.base + '/silence.wav?ticket=' + 'a' * 3000)
         self.until('status', lambda d: d.get('pos', 0) > .3 and d.get('dur', 0) > 0)
+
+    def test_signed_podcast_resume_survives_restart(self):
+        self.play_test_feed('/rotating.xml')
+        self.until('status', lambda d: d.get('pos', 0) > .3)
+        self.api('player/action?action=seek&value=42', 'POST')
+        self.until('status', lambda d: 35 <= d.get('pos', 0) < 65)
+        profile_db = self.opal.config_root / 'opal' / 'opal.db'
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            with live.database(profile_db) as db:
+                row = db.execute("SELECT item_id, deep_link FROM library_items "
+                                 "WHERE kind='podcast' AND resume_secs >= 35").fetchone()
+            if row:
+                break
+            time.sleep(.2)
+        self.assertIsNotNone(row, 'Continue never received the podcast position')
+        key, link = row
+        self.assertTrue(key.startswith('opal://podcast/'))
+        self.assertIn(key, link)
+        self.assertNotIn('ticket=', link)
+        self.opal.stop_process()
+        self.fixture.audio_ticket = 'second-' + 'b' * 3000
+        self.opal.start(require_setup=False, windowed=WINDOWED)
+        self.play_test_feed('/rotating.xml')
+        self.until('status', lambda d: d.get('pos', 0) >= 35, timeout=15)
+        self.assertEqual(self.fixture.accepted_ticket, self.fixture.audio_ticket)
 
     def test_archived_podcast_episode_plays_from_legacy_feed(self):
         if not LIVE_PROVIDERS:

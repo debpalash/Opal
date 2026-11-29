@@ -8,7 +8,7 @@ const state = @import("../core/state.zig");
 const theme = @import("theme.zig");
 const components = @import("components.zig");
 const media_card = @import("media_card.zig");
-const poster = @import("../core/poster.zig");
+const cc = @import("color_compat.zig");
 const safeUtf8Buf = @import("../core/text.zig").safeUtf8Buf;
 const pure = @import("../services/podcasts_pure.zig");
 const podcasts = @import("../services/podcasts.zig");
@@ -36,14 +36,14 @@ pub fn renderContent() void {
     // Populate the page on first open (no-op after the first fetch).
     loadPopularOnce();
 
-    renderSearchBar();
-    if (state.app.podcasts.selected_idx == null) {
+    if (podcasts.retryEpisodesIfDue()) components.pollRefresh(500_000);
+    const view = podcasts.snapshot();
+    if (view.selected_idx == null) {
+        renderSearchBar();
         var bar = browse_filters.begin(@src());
         defer bar.deinit();
         if (@import("country_filter.zig").render(@src(), podcasts.country_index.load(.acquire))) |country| podcasts.selectCountry(country);
     }
-    if (podcasts.retryEpisodesIfDue()) components.pollRefresh(500_000);
-    const view = podcasts.snapshot();
 
     if (view.fetch_error) {
         _ = dvui.label(@src(), "Failed to fetch — check your connection", .{}, .{
@@ -191,11 +191,11 @@ fn renderResults(view: *const Snapshot) void {
 }
 
 fn renderEpisodes(view: *const Snapshot) void {
-    // Header: back button + show title.
+    // Show context stays visible while the episode list scrolls.
     {
         var hdr = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .expand = .horizontal,
-            .padding = .{ .x = 8, .y = 6, .w = 8, .h = 6 },
+            .padding = .{ .x = 12, .y = 12, .w = 12, .h = 12 },
             .background = true,
             .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
         });
@@ -217,12 +217,15 @@ fn renderEpisodes(view: *const Snapshot) void {
             view.selected_name[0..view.selected_name_len],
             &title_buf,
         );
-        _ = dvui.label(@src(), "{s}", .{title}, .{
-            .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
-            .expand = .horizontal,
-            .gravity_y = 0.5,
-        });
-
+        if (view.selected_idx) |idx| {
+            if (idx < pod_posters.len) components.galleryCoverArt(@src(), 51001, &pod_posters[idx], view.selected_artwork[0..view.selected_artwork_len], icons.tvg.lucide.podcast, 6, 48, 48);
+        }
+        {
+            var info = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5, .margin = .{ .x = 10 } });
+            defer info.deinit();
+            dvui.labelNoFmt(@src(), title, .{}, .{ .expand = .horizontal, .font = theme.mediaTitleFont(title, dvui.themeGet().font_heading), .color_text = cc.wrap(theme.colors.text_primary), .padding = dvui.Rect.all(0) });
+            if (view.episode_total > 0) _ = dvui.label(@src(), "{d} episode{s}", .{ view.episode_total, if (view.episode_total == 1) "" else "s" }, .{ .font = media_card.metaFont(), .color_text = cc.wrap(theme.colors.text_secondary), .padding = dvui.Rect.all(0) });
+        }
         if (view.episodes_loading) {
             dvui.spinner(@src(), .{
                 .color_text = @import("color_compat.zig").wrap(theme.colors.accent),
@@ -250,7 +253,7 @@ fn renderEpisodes(view: *const Snapshot) void {
         return;
     }
 
-    {
+    if (view.episode_count < view.episode_total) {
         var paging = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
         defer paging.deinit();
         if (view.episode_offset > 0 and components.actionButton(@src(), "Previous episodes", .secondary, 52101))
@@ -258,8 +261,8 @@ fn renderEpisodes(view: *const Snapshot) void {
         _ = dvui.label(@src(), "{d}–{d} of {d} published episodes", .{ view.episode_offset + 1, view.episode_offset + view.episode_count, view.episode_total }, .{});
         if (view.episode_offset + view.episode_count < view.episode_total and components.actionButton(@src(), "Next episodes", .secondary, 52102))
             podcasts.changeEpisodePage(view.generation, true);
-        if (view.episodes_failed) _ = dvui.label(@src(), "Refresh failed; showing saved episodes", .{}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.danger) });
     }
+    if (view.episodes_failed) _ = dvui.label(@src(), "Showing saved episodes. Reconnecting…", .{}, .{ .color_text = cc.wrap(theme.colors.text_secondary) });
 
     var scroll = dvui.scrollArea(@src(), .{}, .{
         .expand = .both,
@@ -268,7 +271,7 @@ fn renderEpisodes(view: *const Snapshot) void {
     });
     defer scroll.deinit();
 
-    const row_h: f32 = 68;
+    const row_h = @max(60, @ceil(2 * media_card.titleFont().lineHeight() + media_card.metaFont().lineHeight() + 12));
     const win = tmdb_pure.visibleRows(view.episode_count, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 4);
     if (win.first > 0) {
         var sp = dvui.box(@src(), .{}, .{
@@ -283,57 +286,52 @@ fn renderEpisodes(view: *const Snapshot) void {
         var title_buf: [200]u8 = undefined;
         const title = safeUtf8Buf(e.title[0..e.title_len], &title_buf);
 
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
-            .id_extra = i,
+        var button: dvui.ButtonWidget = undefined;
+        button.init(@src(), .{}, .{
+            .id_extra = i + view.episode_offset,
+            .label = .{ .text = title },
             .expand = .horizontal,
             .background = true,
-            .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
-            .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
-            .border = .{ .x = 0, .y = 0, .w = 0, .h = 1 },
-            .min_size_content = .{ .w = 0, .h = row_h },
-            .max_size_content = .{ .w = std.math.floatMax(f32), .h = row_h },
-            .padding = .{ .x = 10, .y = 8, .w = 10, .h = 8 },
+            .color_fill = cc.wrap(theme.colors.bg_surface),
+            .color_fill_hover = cc.wrap(theme.colors.bg_hover),
+            .color_fill_press = cc.wrap(theme.colors.bg_elevated),
+            .color_border = cc.wrap(theme.colors.border_subtle),
+            .border = .{ .h = 1 },
+            .corners = dvui.CornerRect.all(0),
+            .margin = dvui.Rect.all(0),
+            .padding = .{ .x = 14, .w = 14 },
+            .min_size_content = .{ .w = 0, .h = row_h - 1 },
+            .max_size_content = .{ .w = std.math.floatMax(f32), .h = row_h - 1 },
         });
-        defer row.deinit();
-
+        button.processEvents();
+        button.drawBackground();
         {
-            var col = dvui.box(@src(), .{ .dir = .vertical }, .{
-                .id_extra = i + 3000,
-                .expand = .horizontal,
-            });
+            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5 });
+            defer row.deinit();
+            dvui.icon(@src(), "Play episode", icons.tvg.lucide.play, .{}, .{ .min_size_content = theme.iconSize(.md), .color_text = cc.wrap(theme.colors.accent), .gravity_y = 0.5 });
+            var col = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5, .margin = .{ .x = 12 } });
             defer col.deinit();
-
-            _ = dvui.label(@src(), "{s}", .{title}, .{
-                .id_extra = i + 4000,
-                .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
-                .expand = .horizontal,
-            });
-
-            // Meta: date · duration.
-            if (e.date_len > 0 or e.duration_len > 0) {
-                var meta_buf: [64]u8 = undefined;
-                var mw = std.Io.Writer.fixed(&meta_buf);
-                if (e.date_len > 0) mw.writeAll(e.date[0..@min(e.date_len, 32)]) catch {};
-                if (e.date_len > 0 and e.duration_len > 0) mw.writeAll("  ·  ") catch {};
-                if (e.duration_len > 0) mw.writeAll(e.duration[0..e.duration_len]) catch {};
-                var safe_meta: [64]u8 = undefined;
-                _ = dvui.label(@src(), "{s}", .{safeUtf8Buf(meta_buf[0..mw.end], &safe_meta)}, .{
-                    .id_extra = i + 5000,
-                    .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary),
-                    .padding = .{ .x = 0, .y = 2, .w = 0, .h = 0 },
+            const font = theme.mediaTitleFont(title, media_card.titleFont());
+            var wrapped: [420]u8 = undefined;
+            const shown = components.twoLineTitle(title, font, @max(1, col.data().contentRect().w), &wrapped);
+            dvui.labelNoFmt(@src(), shown, .{}, .{ .font = font, .expand = .horizontal, .color_text = cc.wrap(theme.colors.text_primary), .padding = dvui.Rect.all(0) });
+            var duration_buf: [32]u8 = undefined;
+            var date_buf: [40]u8 = undefined;
+            const date = pure.displayDate(safeUtf8Buf(e.date[0..e.date_len], &date_buf));
+            const duration = pure.displayDuration(e.duration[0..e.duration_len], &duration_buf);
+            if (date.len + duration.len > 0) {
+                _ = dvui.label(@src(), "{s}{s}{s}", .{ date, if (date.len > 0 and duration.len > 0) "  ·  " else "", duration }, .{
+                    .font = media_card.metaFont(),
+                    .expand = .horizontal,
+                    .color_text = cc.wrap(theme.colors.text_secondary),
+                    .padding = .{ .y = 2 },
                 });
             }
         }
-
-        if (dvui.buttonIcon(@src(), "Play", icons.tvg.lucide.play, .{}, .{}, .{
-            .id_extra = i + 6000,
-            .color_fill = @import("color_compat.zig").wrap(theme.colors.accent),
-            .color_text = @import("color_compat.zig").wrap(theme.colors.text_on_accent),
-            .corners = theme.dims.rad_sm,
-            .gravity_y = 0.5,
-        })) {
-            _ = podcasts.playEpisodeAtGeneration(i, view.generation);
-        }
+        button.drawFocus();
+        const clicked = button.clicked();
+        button.deinit();
+        if (clicked) _ = podcasts.playEpisodeAtGeneration(i, view.generation);
     }
 
     if (win.last < view.episode_count) {

@@ -736,13 +736,23 @@ pub fn playEpisodeAtGeneration(idx: usize, generation: ?u64) bool {
         return false;
     }
     const episode = state.app.podcasts.episodes[idx];
+    const feed = selected_feed;
+    const feed_len = selected_feed_len;
     const artwork = selected_artwork;
     const art_len = selected_artwork_len;
     const show = state.app.podcasts.selected_name;
     const show_len = state.app.podcasts.selected_name_len;
     parse_mutex.unlock();
     if (episode.audio_url_len == 0 or episode.audio_url_len > episode.audio_url.len) return false;
-    playRecording(episode.audio_url[0..episode.audio_url_len], artwork[0..art_len], episode.title[0..episode.title_len], show[0..show_len]);
+    var route_buf: [pure.max_feed_route]u8 = undefined;
+    var public_buf: [2048]u8 = undefined;
+    const enclosure = episode.audio_url[0..episode.audio_url_len];
+    const public_target = @import("../player/watch_history_pure.zig").persistedTarget(enclosure, &public_buf);
+    const route = if (public_target.reopen.len == 0 or public_target.reopen.len >= public_buf.len)
+        pure.feedRoute(&route_buf, feed[0..feed_len], episode.fingerprint)
+    else
+        public_target.reopen;
+    playRecording(episode.audio_url[0..episode.audio_url_len], route, artwork[0..art_len], episode.title[0..episode.title_len], show[0..show_len]);
     logs.pushLog("info", "podcasts", "Streaming podcast episode", false);
     return true;
 }
@@ -767,31 +777,41 @@ pub fn playEpisodeAtGeneration(idx: usize, generation: ?u64) bool {
 const NP_INTERVAL_MS: i64 = 5000;
 
 /// Keep the feed URL as the progress key even when a publisher's recording has moved.
-fn playRecording(url: []const u8, art: []const u8, title: []const u8, show: []const u8) void {
+fn playRecording(url: []const u8, identity: []const u8, art: []const u8, title: []const u8, show: []const u8) void {
     var buf: [160]u8 = undefined;
     const archive = pure.archivedRecording(url, &buf);
     @import("browser.zig").playDirect(.{
         .origin = .podcast,
         .url = url,
         .fallback_url = archive orelse "",
-        .history_identity = if (archive != null) url else "",
+        .history_identity = if (archive != null and identity.len == 0) url else identity,
+        .restore_target = identity,
         .art_url = art,
         .title = title,
         .subtitle = show,
     });
 }
 
+fn isPublicVideoUrl(url: []const u8) bool {
+    if (!std.mem.startsWith(u8, url, "https://www.youtube.com/watch?v=")) return false;
+    var buf: [128]u8 = undefined;
+    const canonical = @import("../player/watch_history_pure.zig").persistedTarget(url, &buf).reopen;
+    return canonical.len > 0 and std.mem.eql(u8, canonical, url);
+}
+
 /// Remember the episode just handed to mpv so `tickNowPlaying` can mirror it.
 /// UI-THREAD ONLY (playEpisode / openDeepLink).
 pub fn armNowPlaying(url: []const u8, art: []const u8, show: []const u8, title: []const u8) void {
     const p = &state.app.podcasts;
-    if (url.len == 0 or url.len > p.np_url.len) {
+    if (state.app.incognito_mode or url.len == 0 or url.len > p.np_url.len or
+        (!pure.publicUrl(url) and pure.parseFeedRoute(url) == null and !isPublicVideoUrl(url)))
+    {
         p.np_active = false;
         return;
     }
     @memcpy(p.np_url[0..url.len], url);
     p.np_url_len = url.len;
-    const al = @min(art.len, p.np_art.len);
+    const al = if (pure.publicUrl(art) and art.len <= p.np_art.len) art.len else 0;
     @memcpy(p.np_art[0..al], art[0..al]);
     p.np_art_len = al;
     const sl = @min(show.len, p.np_show.len);
@@ -810,7 +830,9 @@ pub fn armNowPlaying(url: []const u8, art: []const u8, show: []const u8, title: 
 /// Disarms as soon as the active player is playing something else, so a movie
 /// started after an episode can never write into the podcast's row.
 pub fn tickNowPlaying() void {
+    drainFeedResume();
     const p = &state.app.podcasts;
+    if (state.app.incognito_mode) p.np_active = false;
     if (!p.np_active) return;
     const now = io.milliTimestamp();
     if (now - p.np_last_ms < NP_INTERVAL_MS) return;
@@ -856,9 +878,84 @@ pub fn tickNowPlaying() void {
 /// Playback resumes because mpv seeks to the stored `watch_history` position for
 /// this URL (player.tryResumePosition) — the same path a fresh play takes.
 pub fn openDeepLink(link: []const u8) void {
-    const l = pure.parseDeepLink(link) orelse return;
-    playRecording(l.url, l.artwork, l.title, l.show);
+    const l = pure.parseDeepLink(link) orelse return state.showToast("This episode link is incomplete");
+    if (pure.parseFeedRoute(l.url) != null) return resumeFeedRoute(l.url);
+    playRecording(l.url, "", l.artwork, l.title, l.show);
     logs.pushLog("info", "podcasts", "Resuming podcast episode", false);
+}
+
+// Fetch fresh playback credentials off the owner thread. Results are consumed
+// on the playback tick only while the initiating route and player still match.
+var resume_gate: LatestRequest = .{};
+var resume_loading = std.atomic.Value(bool).init(false);
+var resume_mutex: @import("../core/sync.zig").Mutex = .{};
+const ResumeJob = struct {
+    generation: u32,
+    key: [pure.max_feed_route]u8 = undefined,
+    key_len: usize,
+    load_serial: u64,
+    route: ?@import("../core/router.zig").Route,
+};
+const ResumeResult = struct {
+    job: ResumeJob,
+    episode: ?pure.Episode = null,
+    show: ?pure.Podcast = null,
+    fetched: bool = false,
+};
+var resume_result: ResumeResult = undefined;
+var resume_ready = std.atomic.Value(bool).init(false);
+
+pub fn resumeFeedRoute(key: []const u8) void {
+    if (pure.parseFeedRoute(key) == null) return;
+    var job = ResumeJob{
+        .generation = resume_gate.begin(&resume_loading),
+        .key_len = key.len,
+        .load_serial = @import("../player/player.zig").playbackSequence(),
+        .route = if (state.onPlayOwnerThread()) state.app.router.current else null,
+    };
+    @memcpy(job.key[0..key.len], key);
+    if (state.onPlayOwnerThread()) state.showToast("Opening episode…");
+    workers.spawn(resumeFeedWorker, .{job}) catch publishResume(.{ .job = job });
+}
+
+fn resumeFeedWorker(job: ResumeJob) void {
+    const route = pure.parseFeedRoute(job.key[0..job.key_len]) orelse return;
+    var result = ResumeResult{ .job = job };
+    if (fetchPodcastFeed(route.feed, job.generation, &resume_gate)) |body| {
+        defer alloc.free(body);
+        result.fetched = rssBodyValid(body);
+        result.episode = pure.findEpisode(body, route.fingerprint);
+        result.show = pure.parseFeedShow(body, route.feed);
+    }
+    publishResume(result);
+}
+
+fn publishResume(result: ResumeResult) void {
+    resume_mutex.lock();
+    defer resume_mutex.unlock();
+    if (!resume_gate.isCurrent(result.job.generation)) return;
+    resume_result = result;
+    resume_ready.store(true, .release);
+    resume_gate.finish(result.job.generation, &resume_loading);
+    state.wakeUi();
+}
+
+fn drainFeedResume() void {
+    if (!resume_ready.load(.acquire)) return;
+    resume_mutex.lock();
+    const result = resume_result;
+    resume_ready.store(false, .release);
+    resume_mutex.unlock();
+    const job = &result.job;
+    if (!resume_gate.isCurrent(job.generation) or job.load_serial != @import("../player/player.zig").playbackSequence()) return;
+    if (job.route) |route| if (route != state.app.router.current) return;
+    const episode = &(result.episode orelse {
+        state.showToast(if (result.fetched) "The feed no longer identifies this episode" else "Could not load the podcast feed. Try again.");
+        return;
+    });
+    const show = if (result.show) |*pod| pod.name[0..pod.name_len] else "";
+    const art = if (result.show) |*pod| pod.artwork[0..pod.artwork_len] else "";
+    playRecording(episode.audio_url[0..episode.audio_url_len], job.key[0..job.key_len], art, episode.title[0..episode.title_len], show);
 }
 
 // ══════════════════════════════════════════════════════════
