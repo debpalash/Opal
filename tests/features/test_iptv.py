@@ -140,7 +140,7 @@ def test_iptv_tab():
         "state struct": "iptv: struct {" in st,
         "results buffer (capped)": "]iptv_pure.IptvChannel" in st,
         "nav host page": ".Iptv => {" in st and "app.browse_source = .Iptv;" in st,
-        "render dispatch": '.Iptv => @import("../services/iptv.zig").renderContent()' in drawer,
+        "render dispatch": '.Iptv => @import("../services/iptv.zig").renderContent(@import("live_tv_previews.zig"))' in drawer,
         "grouped under video": ".YouTube, .Iptv => .video" in drawer,
         "rail nav entry": "renderRailTab(.Iptv" in drawer,
         "shell label": ('.Iptv => "Live TV"' in shell or '.Iptv => i18n.t(.nav_live_tv)' in shell),

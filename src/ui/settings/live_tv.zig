@@ -66,6 +66,10 @@ pub fn renderLiveTvTab() void {
         }
     }
 
+    const previews_before = state.app.channel_previews;
+    components.toggleRow(@src(), "Channel previews", "Show an occasional still from visible channels. Updates less often on battery.", &state.app.channel_previews);
+    if (previews_before != state.app.channel_previews) state.markConfigDirty();
+
     // Hard product invariant — surfaced, never a toggle.
     _ = dvui.label(@src(), "Adult channels are always filtered out.", .{}, .{
         .color_text = @import("../color_compat.zig").wrap(theme.colors.text_tertiary),

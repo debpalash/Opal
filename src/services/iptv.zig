@@ -921,7 +921,7 @@ fn sortLessThan(mode: pure.SortMode, a: pure.IptvChannel, b: pure.IptvChannel) b
 // UI (Drawer / Browse › Live TV)
 // ══════════════════════════════════════════════════════════
 
-pub fn renderContent() void {
+pub fn renderContent(comptime preview: type) void {
     var pageroot = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
     defer pageroot.deinit();
 
@@ -951,7 +951,7 @@ pub fn renderContent() void {
     // Record panel + recordings list (scheduling lives in services/recorder.zig).
     if (recordings_view) |render_recordings| render_recordings();
 
-    renderResults();
+    renderResults(preview);
 }
 
 /// A theme-matched dropdown. dvui.dropdown's popup renders on a WHITE default
@@ -1187,12 +1187,12 @@ fn renderLogo(i: usize, ch: *const pure.IptvChannel) void {
     const slot = &channel_posters[i];
     const logo = ch.logo[0..@min(ch.logo_len, ch.logo.len)];
 
+    const h = std.hash.Fnv1a_64.hash(logo);
     if (logo.len > 0) {
         // Pin the slot to whatever channel is at index i now — a re-search (or
         // the popular list landing) can replace results[], so a URL-hash change
         // means "different channel here": free the stale texture/pixels and
         // refetch (only when not mid-fetch, so we never double-spawn a worker).
-        const h = std.hash.Fnv1a_64.hash(logo);
         if (slot.url_hash != h and !slot.fetching) {
             poster.deinitPoster(&slot.pixels, &slot.tex);
             slot.w = 0;
@@ -1209,15 +1209,14 @@ fn renderLogo(i: usize, ch: *const pure.IptvChannel) void {
         }
     }
 
-    media_card.art(slot.tex, .{ .loading = logo.len > 0 and !slot.failed, .placeholder = icons.tvg.lucide.tv });
+    const matches = logo.len > 0 and slot.url_hash == h;
+    media_card.art(if (matches) slot.tex else null, .{ .loading = logo.len > 0 and !slot.failed, .placeholder = icons.tvg.lucide.tv });
 }
 
 /// Stream-health dot on the logo's top-right corner (green live / yellow slow /
 /// red dead). Probing is lazy: rendering a card kicks a bounded probe for its
 /// stream; nothing is drawn until a probe lands.
-fn renderHealthDot(i: usize, url: []const u8) void {
-    maybeProbe(url);
-    const st = healthOf(url);
+fn renderHealthDot(i: usize, st: pure.Health) void {
     if (st == .unknown) return;
     var dot = dvui.box(@src(), .{}, .{
         .id_extra = i + 8000,
@@ -1235,11 +1234,12 @@ fn renderHealthDot(i: usize, url: []const u8) void {
     dot.deinit();
 }
 
-/// One channel card (shared media card): square logo (clickable → play) with a
-/// health dot, name (clickable → play), then category/country/quality beside
-/// the favourite star.
-fn renderCard(i: usize, card_w: f32) void {
-    const ch = &state.app.iptv.results[i];
+/// Clickable channel preview or fallback logo, with health and favourite controls.
+fn renderCard(comptime preview: type, i: usize, card_w: f32) void {
+    parse_mutex.lock();
+    const snapshot = state.app.iptv.results[i];
+    parse_mutex.unlock();
+    const ch = &snapshot;
 
     // Validate a STABLE COPY: a fetch worker can rewrite results[i] mid-frame
     // and dvui panics on invalid UTF-8 it reads after we validated.
@@ -1248,13 +1248,21 @@ fn renderCard(i: usize, card_w: f32) void {
     const url = ch.url[0..@min(ch.url_len, ch.url.len)];
 
     // min == max height → every card (and thus every row) has a uniform pitch.
-    var card = media_card.begin(@src(), .{ .id = i, .width = card_w, .aspect = .square, .footer = CARD_FOOTER });
+    var card = media_card.begin(@src(), .{ .id = i, .width = card_w, .aspect = .wide, .footer = CARD_FOOTER });
     defer card.end();
-    renderLogo(i, ch);
-    renderHealthDot(i, url);
+    const cover = card.cover.stack.data().borderRectScale().r;
+    const clipped = dvui.clipGet().intersect(cover);
+    if (!clipped.empty()) {
+        maybeProbe(url);
+        const health = healthOf(url);
+        const substantial = clipped.w * clipped.h >= 0.5 * cover.w * cover.h;
+        const still = if (health == .dead) null else preview.visible(ch, substantial);
+        if (still) |texture| media_card.art(texture, .{}) else renderLogo(i, ch);
+        renderHealthDot(i, health);
+    }
     const open_cover = card.endCover();
     const open_title = media_card.title(name, CARD_FOOTER.title_lines);
-    if (open_cover or open_title) playChannel(i);
+    if (open_cover or open_title) playRecord(snapshot);
 
     // Meta: category · country · quality · HLS (whichever are present). Category
     // + country come from the channels.json join; quality from the stream.
@@ -1279,7 +1287,7 @@ fn renderCard(i: usize, card_w: f32) void {
         sep(&mw, &wrote);
         mw.writeAll(ch.quality[0..@min(ch.quality_len, ch.quality.len)]) catch {};
     }
-    if (pure.isM3u8(ch.url[0..ch.url_len])) {
+    if (pure.isM3u8(url)) {
         sep(&mw, &wrote);
         mw.writeAll("HLS") catch {};
     }
@@ -1362,7 +1370,7 @@ pub fn setNativeFixtureForTest(textures: []const dvui.Texture) void {
     }
 }
 
-fn renderResults() void {
+fn renderResults(comptime preview: type) void {
     // Fav/Recent are bounded DB snapshots (result_count IS the whole list); the
     // catalog "All" view is unbounded (total_matches spans the whole directory,
     // results[] is a sliding window). grid_total is the row source for each.
@@ -1408,11 +1416,12 @@ fn renderResults() void {
     // falls back to a sane default) — same shape as radio's grid.
     const rect_w = scroll.data().rect.w;
     const avail_w: f32 = @max(240, (if (rect_w > 1) rect_w else 900) - 8);
+    preview.beginGrid(scroll.si.viewport.y);
     const grid = media_card.pure.columns(avail_w, CARD_TARGET_W, media_card.pure.MARGIN, 1, 12);
     const cols: usize = grid.count;
     const card_w: f32 = @max(100, grid.card_w);
     if (grid_total == 0) {
-        media_card.skeletonGrid(@src(), 58000, cols, card_w, .square, CARD_FOOTER, 3);
+        media_card.skeletonGrid(@src(), 58000, cols, card_w, .wide, CARD_FOOTER, 3);
         return;
     }
 
@@ -1424,7 +1433,7 @@ fn renderResults() void {
     // out of the loaded slice). Cards are uniform (media_card.begin pins
     // min==max height), so the row pitch is fixed and the two spacer boxes
     // reserve the off-screen height above/below.
-    const row_h: f32 = media_card.rowPitch(card_w, .square, CARD_FOOTER);
+    const row_h: f32 = media_card.rowPitch(card_w, .wide, CARD_FOOTER);
     const total_rows = (grid_total + cols - 1) / cols;
     const win = tmdb_pure.visibleRows(total_rows, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 3);
     const first_ch = win.first * cols;
@@ -1461,7 +1470,7 @@ fn renderResults() void {
                 const c = &state.app.iptv.results[slot];
                 if (healthOf(c.url[0..@min(c.url_len, c.url.len)]) == .dead) continue; // hide dead
             }
-            renderCard(slot, card_w);
+            renderCard(preview, slot, card_w);
         }
     }
 

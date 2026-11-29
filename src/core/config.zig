@@ -69,6 +69,7 @@ fn saveChecked() !void {
 
     setKey("ui_scale", fmtFloat(&fb, state.app.ui_scale));
     setKey("ui_scale_auto", if (state.app.ui_scale_auto) "1" else "0");
+    setKey("channel_previews", if (state.app.channel_previews) "1" else "0");
     setKey("reduce_motion", if (state.app.reduce_motion) "1" else "0");
     setKey("grid_mode", switch (state.app.grid_mode) {
         .auto => "auto",
@@ -618,6 +619,8 @@ fn applyConfig(key: []const u8, val: []const u8) void {
         state.app.ui_scale = @import("scale_pure.zig").clampScale(std.fmt.parseFloat(f32, val) catch 1.0);
     } else if (std.mem.eql(u8, key, "ui_scale_auto")) {
         state.app.ui_scale_auto = std.mem.eql(u8, val, "1");
+    } else if (std.mem.eql(u8, key, "channel_previews")) {
+        state.app.channel_previews = std.mem.eql(u8, val, "1");
     } else if (std.mem.eql(u8, key, "reduce_motion")) {
         state.app.reduce_motion = std.mem.eql(u8, val, "1");
         theme.setReducedMotion(state.app.reduce_motion);
