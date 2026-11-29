@@ -414,6 +414,7 @@ pub const AppState = struct {
     drawer_open: bool = false,
     drawer_tab: DrawerTab = .Search,
     drawer_width_px: f32 = 640.0,
+    sidebar_closed_groups: u8 = 0b11100, // Read, Web, and Manage start folded.
 
     // ── Page-shell redesign (see ui/shell.zig) ──
     // The new website-like page router is the default UI. Set OPAL_PAGE_SHELL=0

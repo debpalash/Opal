@@ -31,6 +31,7 @@ pub const Route = enum {
     /// connected to Opal's tools.
     agents,
     connect,
+    library,
 };
 
 /// Sub-navigation inside the Plugins route. Each variant is one card section

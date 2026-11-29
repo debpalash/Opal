@@ -155,6 +155,7 @@ fn saveChecked() !void {
     setKey("dpi_bypass_mode", if (state.app.dpi_bypass_mode_len > 0) state.app.dpi_bypass_mode[0..state.app.dpi_bypass_mode_len] else "sni");
     setKey("ytdl_format_idx", fmtInt(&fb, state.app.ytdl_format_idx));
     setKey("youtube_auto_load_more", if (state.app.youtube_auto_load_more) "1" else "0");
+    setKey("sidebar_closed_groups", fmtInt(&fb, state.app.sidebar_closed_groups));
     setKey("drawer_width_px", fmtFloat(&fb, state.app.drawer_width_px));
     // Persist only USER keys, never the build-time embedded default: writing the
     // default would pin it in the user's DB and defeat key rotation, and would
@@ -833,6 +834,8 @@ fn applyConfig(key: []const u8, val: []const u8) void {
     } else if (std.mem.eql(u8, key, "ytdl_format_idx")) {
         const idx = std.fmt.parseInt(usize, val, 10) catch 1;
         state.app.ytdl_format_idx = if (idx < 4) idx else 1;
+    } else if (std.mem.eql(u8, key, "sidebar_closed_groups")) {
+        state.app.sidebar_closed_groups = (std.fmt.parseInt(u8, val, 10) catch 0b11100) & 31;
     } else if (std.mem.eql(u8, key, "drawer_width_px")) {
         const width = std.fmt.parseFloat(f32, val) catch 480.0;
         state.app.drawer_width_px = if (std.math.isFinite(width) and width > 0) width else 480.0;

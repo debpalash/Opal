@@ -42,7 +42,7 @@ pub fn render() void {
     if (@import("profiles_ui.zig").blocksKid()) return;
     if (@import("../services/jackett_server.zig").takeConnectionRequest()) editing = .jackett;
     @import("../services/search.zig").invalidateConnectedFeed();
-    renderProviders(&editing, false);
+    renderProviders(&editing, .manage);
 }
 
 pub fn hasContentLibrary() bool {
@@ -52,14 +52,25 @@ pub fn hasContentLibrary() bool {
 
 pub fn renderInline() void {
     if (@import("profiles_ui.zig").blocksKid()) return;
-    renderProviders(&inline_editor, true);
+    renderProviders(&inline_editor, .setup);
+}
+
+pub fn renderLibrary() void {
+    if (!hasContentLibrary()) {
+        if (@import("../services/profiles.zig").runningIsKid()) {
+            components.emptyState(icons.tvg.lucide.library, "No libraries connected", "Ask a grown-up to connect a library.");
+        } else renderInline();
+        return;
+    }
+    inline_editor = null;
+    renderProviders(&inline_editor, .library);
 }
 
 pub fn closeInlineEditor() void {
     inline_editor = null;
 }
 
-fn renderProviders(editor: *?Provider, embedded: bool) void {
+fn renderProviders(editor: *?Provider, mode: enum { manage, setup, library }) void {
     if (editor.*) |provider| {
         var bar = @import("browse_filters.zig").begin(@src());
         if (components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Connections", false)) editor.* = null;
@@ -84,7 +95,18 @@ fn renderProviders(editor: *?Provider, embedded: bool) void {
     defer scroll.deinit();
     var content = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = dvui.Rect.all(12) });
     defer content.deinit();
-    if (embedded) {
+    if (mode == .library) {
+        surfaces.heading(@src(), "Library", "Your connected sources");
+        var bar = @import("browse_filters.zig").begin(@src());
+        defer bar.deinit();
+        if (components.actionButton(@src(), "Browse all titles", .primary, 501)) {
+            const search = @import("../services/search.zig");
+            search.clearShellSearch();
+            search.setSearchScope(.all);
+            state.navigateToTab(.Search);
+        }
+        if (!@import("../services/profiles.zig").runningIsKid() and components.actionButton(@src(), "Manage sources", .secondary, 502)) state.app.router.navigate(.connect);
+    } else if (mode == .setup) {
         surfaces.heading(@src(), "Connect a library", "Choose a service to see its content here.");
     } else {
         var active: usize = 0;
@@ -102,6 +124,8 @@ fn renderProviders(editor: *?Provider, embedded: bool) void {
 
     for (providers, 0..) |provider, i| {
         const connected = isConnected(provider.id);
+        if (mode == .library and (provider.id == .wallpapers or provider.id == .jackett or
+            (!connected and !(provider.id == .plex and plex.connectionSnapshot().server_len > 0)))) continue;
         const tint: dvui.Color = switch (provider.id) {
             .jellyfin => .{ .r = 164, .g = 136, .b = 240, .a = 255 },
             .plex => .{ .r = 224, .g = 174, .b = 63, .a = 255 },
@@ -166,15 +190,15 @@ fn renderProviders(editor: *?Provider, embedded: bool) void {
         var space = dvui.box(@src(), .{}, .{ .expand = .vertical });
         space.deinit();
         var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .y = 10 } });
-        if (components.actionButton(@src(), if (connected) "Edit" else "Connect", .secondary, i)) editor.* = provider.id;
-        if (connected and components.actionButton(@src(), "Browse", .primary, i + 100)) {
+        if (mode != .library and components.actionButton(@src(), if (connected) "Edit" else "Connect", .secondary, i)) editor.* = provider.id;
+        if ((connected or mode == .library) and components.actionButton(@src(), "Browse", .primary, i + 100)) {
             if (provider.id == .music) _ = music.selectSource(music.SRC_SUBSONIC);
             state.navigateToTab(provider.tab);
         }
         actions.deinit();
         card.deinit();
     }
-    if (embedded) return;
+    if (mode != .manage) return;
     var together = dvui.box(@src(), .{ .dir = .vertical }, .{
         .id_extra = 99,
         .min_size_content = .{ .w = card_width, .h = 184 },
@@ -192,12 +216,7 @@ fn renderProviders(editor: *?Provider, embedded: bool) void {
     components.bodyText(@src(), "Browse all connected libraries.", theme.colors.text_secondary);
     var fill = dvui.box(@src(), .{}, .{ .expand = .vertical });
     fill.deinit();
-    if (components.actionButton(@src(), "Open All content", .primary, 99)) {
-        const search = @import("../services/search.zig");
-        search.clearShellSearch();
-        search.setSearchScope(.all);
-        state.navigateToTab(.Search);
-    }
+    if (components.actionButton(@src(), "Open Library", .primary, 99)) state.app.router.navigate(.library);
     together.deinit();
 }
 

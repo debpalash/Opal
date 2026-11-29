@@ -34,6 +34,7 @@ pub const strings = .{
     .drawer_expand = "Expand drawer",
     .drawer_hide = "Hide drawer",
     // Web UI navigation
+    .nav_library = "Library",
     .nav_home = "Home",
     .nav_browse = "Browse",
     .nav_playing = "Playing",

@@ -19,6 +19,7 @@ var local_items: [3]library.Item = undefined;
 var local_roots: [1]library.Root = undefined;
 var frames: usize = 0;
 var captured: usize = 0;
+var saved_episode_y: f32 = 0;
 fn captureCase(size: [2]u32) !void {
     const io = @import("../core/io_global.zig");
     if (io.getenv("OPAL_SHELL_CASE") orelse io.getenv("OPAL_NATIVE_CASE")) |filter| {
@@ -44,6 +45,7 @@ fn setup() !void {
         @import("jackett_connection.zig").setFixtureForTest(std.mem.eql(u8, current.name, "jackett-connection"));
     }
     @import("shell.zig").setSidebarFixtureForTest(current.sidebar);
+    state.app.sidebar_closed_groups = 0b11100;
     theme.active_preset = preset;
     state.app.page_shell_enabled = true;
     state.app.ui_scale = current.ui_scale;
@@ -91,6 +93,14 @@ fn setup() !void {
     }
     first_frame = true;
     frames = 0;
+    if (std.mem.eql(u8, current.name, "podcast-episode-back")) {
+        var buf: [8192]u8 = undefined;
+        var xml = std.Io.Writer.fixed(&buf);
+        try xml.writeAll("<rss><channel>");
+        for (0..60) |i| try xml.print("<item><title>Recording {d}</title><enclosure url='https://example.test/{d}.wav'/></item>", .{ i, i });
+        try xml.writeAll("</channel></rss>");
+        try std.testing.expect(@import("../services/podcasts.zig").setEpisodeFeedForTest(buf[0..xml.end]));
+    }
     if (current.navigate_anime) @import("../services/anime.zig").setLoadingFixtureForTest(true);
     if (current.route == .watching) {
         for (&local_items, 0..) |*item, i| {
@@ -175,6 +185,32 @@ fn draw() !void {
         // Hidden fixtures must not inherit the user's live pointer position.
         const viewport = dvui.windowRectPixels();
         _ = try dvui.currentWindow().addEventMouseMotion(.{ .pt = .{ .x = viewport.w - 8, .y = viewport.h - 8 } });
+    }
+    if (std.mem.eql(u8, current.name, "podcast-episode-back")) {
+        if (frames == 2) {
+            const center = @import("shell.zig").sidebarBoundsForTest().content.center();
+            _ = try dvui.currentWindow().addEventMouseMotion(.{ .pt = center });
+            _ = try dvui.currentWindow().addEventMouseWheel(-600, .vertical, null);
+        }
+        if (frames == 4) {
+            saved_episode_y = @import("podcasts_ui.zig").episodeScrollYForTest();
+            try std.testing.expect(saved_episode_y > 0);
+            state.gotoPlayer();
+        }
+        if (frames == 6) state.app.router.goBack();
+    }
+    if (std.mem.eql(u8, current.name, "sidebar-library-search") and (frames == 2 or frames == 4 or frames == 6)) {
+        const shell = @import("shell.zig");
+        const rect = switch (frames) {
+            2 => shell.sidebarPrimaryBoundsForTest()[2],
+            4 => shell.listen_heading_for_test,
+            else => shell.sidebarPrimaryBoundsForTest()[1],
+        };
+        try std.testing.expect(rect.w > 0 and rect.h > 0);
+        const window = dvui.currentWindow();
+        _ = try window.addEventMouseMotion(.{ .pt = rect.center() });
+        _ = try window.addEventMouseButton(.left, .press);
+        _ = try window.addEventMouseButton(.left, .release);
     }
     if (current.hover_sidebar and (frames == 2 or frames == 5)) {
         const bounds = @import("shell.zig").sidebarBoundsForTest();
@@ -353,6 +389,18 @@ fn draw() !void {
         try @import("shell.zig").render();
         scaled.deinit();
     } else try @import("shell.zig").render();
+    if (frames == 7 and std.mem.eql(u8, current.name, "podcast-episode-back")) {
+        try std.testing.expectEqual(router.Route.browse, state.app.router.current);
+        try std.testing.expect(@import("podcasts_ui.zig").episodeScrollYForTest() >= saved_episode_y);
+    }
+    if (std.mem.eql(u8, current.name, "sidebar-library-search")) {
+        if (frames == 3 or frames == 5) try std.testing.expectEqual(router.Route.library, state.app.router.current);
+        if (frames >= 5) try std.testing.expect(state.app.sidebar_closed_groups & 2 != 0);
+        if (frames == 7) {
+            try std.testing.expectEqual(router.Route.search, state.app.router.current);
+            try std.testing.expect(@import("shell.zig").queryFocusedForTest());
+        }
+    }
     if (current.route == .home and state.app.router.current == .home and frames >= 5) {
         try std.testing.expect(@import("home.zig").shelf_actions_visible_for_test);
         try std.testing.expectEqual(current.continue_fixture == .populated, @import("home.zig").continue_visible_for_test);
@@ -441,11 +489,11 @@ fn draw() !void {
         const bounds = @import("shell.zig").sidebarBoundsForTest();
         const primary = @import("shell.zig").sidebarPrimaryBoundsForTest();
         const home = primary[0];
-        const browser = primary[1];
-        const all_content = primary[2];
-        try std.testing.expect(home.h > 0 and browser.h > 0 and all_content.h > 0);
-        try std.testing.expectApproxEqAbs(home.y + home.h, browser.y, 1);
-        try std.testing.expectApproxEqAbs(browser.y + browser.h, all_content.y, 1);
+        const search_row = primary[1];
+        const library_row = primary[2];
+        try std.testing.expect(home.h > 0 and search_row.h > 0 and library_row.h > 0);
+        try std.testing.expectApproxEqAbs(home.y + home.h, search_row.y, 1);
+        try std.testing.expectApproxEqAbs(search_row.y + search_row.h, library_row.y, 1);
         const viewport = dvui.windowRectPixels();
         try std.testing.expect(bounds.sidebar.w > 0 and bounds.content.w > 0);
         try std.testing.expect(bounds.sidebar.x >= viewport.x);
@@ -535,6 +583,10 @@ fn seedContinueFixture() void {
 }
 
 fn cleanup() void {
+    if (std.mem.eql(u8, current.name, "podcast-episode-back")) {
+        @import("../services/podcasts.zig").closeEpisodes();
+        @import("../services/podcasts.zig").setLoadingFixtureForTest(false);
+    }
     if (current.route == .home) @import("../services/library_store.zig").seedContinueForTest(&.{}, 0);
     state.app.fullscreen_player_idx = null;
     @import("../services/wallpapers.zig").deinit();
@@ -613,7 +665,9 @@ test "Native shell offline route pixel capture" {
         .{ .name = "home-continue-hidden", .route = .home, .continue_fixture = .hidden },
         .{ .name = "home-continue-filtered", .route = .home, .continue_fixture = .filtered },
         .{ .name = "search", .route = .search },
-        .{ .name = "all-content-connect", .route = .search, .clear_query = true },
+        .{ .name = "sidebar-library-search", .route = .home, .sidebar = true },
+        .{ .name = "podcast-episode-back", .route = .browse, .tab = .Podcasts },
+        .{ .name = "library-connect", .route = .library, .clear_query = true },
         .{ .name = "watching", .route = .watching },
         .{ .name = "downloads", .route = .downloads },
         .{ .name = "queue", .route = .queue },

@@ -39,6 +39,7 @@ var sidebar_fixture: ?bool = null;
 var sidebar_scroll: dvui.ScrollInfo = .{};
 var sidebar_rect: dvui.Rect.Physical = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
 var anime_sidebar_rect: dvui.Rect.Physical = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+pub var listen_heading_for_test: dvui.Rect.Physical = .{};
 var primary_sidebar_rects: [3]dvui.Rect.Physical = @splat(.{});
 pub fn sidebarPrimaryBoundsForTest() [3]dvui.Rect.Physical {
     return primary_sidebar_rects;
@@ -821,7 +822,7 @@ fn omnibox(narrow: bool) void {
     search_mod.enterSearchContext(switch (state.app.router.current) {
         .browse => .browse,
         .search => .results,
-        .home, .connect => .global,
+        .home, .library, .connect => .global,
         else => .other,
     }, @tagName(state.app.browse_source));
     const scope = search_mod.currentScope();
@@ -863,6 +864,10 @@ fn omnibox(narrow: bool) void {
     const entered = te.enter_pressed;
     query_bounds = te.data().borderRectScale().r;
     query_id = te.data().id;
+    if (focus_search_next_frame) {
+        dvui.focusWidget(query_id, null, null);
+        focus_search_next_frame = false;
+    }
     query_was_focused = dvui.focusedWidgetIdInCurrentSubwindow() == query_id;
     te.deinit();
 
@@ -1108,6 +1113,7 @@ pub fn renderPage(r: Route) !void {
             @import("footer.zig").renderStatsOverlay();
             @import("skip_overlay.zig").render();
         },
+        .library => @import("connections.zig").renderLibrary(),
         .connect => @import("connections.zig").render(),
         .settings => drawer.renderTabContent(.Settings),
         .assistant => if (comptime @import("../core/platform_pure.zig").mobile) drawer.renderTabContent(.AI) else if (!@import("profiles_ui.zig").blocksTab(.AI)) @import("home.zig").renderAssistant(),
@@ -1160,7 +1166,7 @@ pub fn renderSidebar(layout: sidebar_layout.Layout) void {
     sidebar_rect = host.data().borderRectScale().r;
     // Touch scrolls by drag: no bar, and no gutter reserved for one.
     const touch = comptime @import("../core/platform_pure.zig").mobile;
-    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &sidebar_scroll, .horizontal = .none, .vertical = .auto, .vertical_bar = if (touch) .hide else .auto }, .{
+    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &sidebar_scroll, .vertical_bar = if (touch) .hide else .auto }, .{
         .expand = .both,
         .background = true,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_app),
@@ -1170,29 +1176,28 @@ pub fn renderSidebar(layout: sidebar_layout.Layout) void {
         .max_size_content = .{ .w = layout.sidebar - (if (touch) @as(f32, 1) else 9), .h = if (host.data().rect.h > 1) @max(0, host.data().rect.h - (if (layout.expanded) @as(f32, 53) else 93)) else std.math.floatMax(f32) },
         .padding = dvui.Rect.all(4),
     });
-    const routes = [_]Route{ .home, .search, .watching };
-    const labels = [_][]const u8{ i18n.t(.nav_home), "All content", i18n.t(.nav_watching) };
-    const glyphs = [_][]const u8{ icons.tvg.lucide.house, icons.tvg.lucide.search, icons.tvg.lucide.tv };
-    for (routes, labels, glyphs, 0..) |route, label, glyph, i| {
-        if (sidebarButton(label, glyph, if (route == .search) allContentActive() else state.app.router.current == route, layout.expanded, 8610 + i)) {
-            if (route == .search) search_mod.changeSearchScope(.all);
-            state.app.router.navigate(route);
+    if (sidebarButton(i18n.t(.nav_home), icons.tvg.lucide.house, state.app.router.current == .home, layout.expanded, 8610)) state.app.router.navigate(.home);
+    if (sidebarButton(i18n.t(.nav_search), icons.tvg.lucide.search, allContentActive(), layout.expanded, 8611)) openSearch();
+    if (sidebarButton(i18n.t(.nav_library), icons.tvg.lucide.library, state.app.router.current == .library or state.app.router.current == .connect, layout.expanded, 8612)) state.app.router.navigate(.library);
+    if (sidebarGroup(.watch, "Watch", layout.expanded)) {
+        if (sidebarButton(i18n.t(.nav_watching), icons.tvg.lucide.tv, state.app.router.current == .watching, layout.expanded, 8613)) state.app.router.navigate(.watching);
+        sidebarSection(&WATCH_SOURCES, layout.expanded, 8700);
+    }
+    if (sidebarGroup(.listen, "Listen", layout.expanded)) sidebarSection(&LISTEN_SOURCES, layout.expanded, 8800);
+    if (sidebarGroup(.read, "Read", layout.expanded)) sidebarSection(&READ_SOURCES, layout.expanded, 8900);
+    if (sidebarGroup(.web, "Web", layout.expanded)) {
+        if (sidebarButton(i18n.t(.nav_browser), iconForTab(.Web), browseSourceActive(.Web), layout.expanded, 8609)) state.navigateToTabNow(.Web);
+        sidebarSection(&CONNECTED_SOURCES, layout.expanded, 9000);
+    }
+    if (sidebarGroup(.manage, "Manage", layout.expanded)) {
+        if (comptime !@import("../core/platform_pure.zig").mobile) {
+            if (sidebarButton("Agents", icons.tvg.lucide.bot, state.app.router.current == .agents, layout.expanded, 8600)) state.app.router.navigate(.agents);
         }
-        if (route == .home and sidebarButton(i18n.t(.nav_browser), iconForTab(.Web), browseSourceActive(.Web), layout.expanded, 8609)) state.navigateToTabNow(.Web);
-    }
-    sidebarSection("Watch", &WATCH_SOURCES, layout.expanded, 8700);
-    sidebarSection("Listen", &LISTEN_SOURCES, layout.expanded, 8800);
-    sidebarSection("Read", &READ_SOURCES, layout.expanded, 8900);
-    sidebarSection("Web", &CONNECTED_SOURCES, layout.expanded, 9000);
-    if (sidebarButton("Connect", icons.tvg.lucide.plug, state.app.router.current == .connect, layout.expanded, 9090)) state.app.router.navigate(.connect);
-    sidebarHeading("Manage", layout.expanded, 9100);
-    if (comptime !@import("../core/platform_pure.zig").mobile) {
-        if (sidebarButton("Agents", icons.tvg.lucide.bot, state.app.router.current == .agents, layout.expanded, 8600)) state.app.router.navigate(.agents);
-    }
-    const manage_routes = [_]Route{ .downloads, .queue, .history, .assistant, .plugins };
-    const manage_tabs = [_]state.DrawerTab{ .Downloads, .Queue, .History, .AI, .Plugins };
-    for (manage_routes, manage_tabs, 0..) |route, tab, i| {
-        if (sidebarButton(tabLabel(tab), iconForTab(tab), state.app.router.current == route, layout.expanded, 9101 + i)) state.app.router.navigate(route);
+        const manage_routes = [_]Route{ .downloads, .queue, .history, .assistant, .plugins };
+        const manage_tabs = [_]state.DrawerTab{ .Downloads, .Queue, .History, .AI, .Plugins };
+        for (manage_routes, manage_tabs, 0..) |route, tab, i| {
+            if (sidebarButton(tabLabel(tab), iconForTab(tab), state.app.router.current == route, layout.expanded, 9101 + i)) state.app.router.navigate(route);
+        }
     }
     scroll.deinit();
     var utility = dvui.box(@src(), .{ .dir = if (layout.expanded) .horizontal else .vertical }, .{
@@ -1215,27 +1220,49 @@ pub fn renderSidebar(layout: sidebar_layout.Layout) void {
     }
     if (components.iconButton(@src(), iconForTab(.Logs), "System and logs", state.app.router.current == .system)) state.app.router.navigate(.system);
 }
-fn sidebarHeading(label: []const u8, expanded: bool, id: usize) void {
-    // Hover reveals labels without moving the destination under the pointer.
-    if (expanded and !sidebar_hover_expanded) {
-        dvui.labelNoFmt(@src(), label, .{}, .{
-            .id_extra = id,
-            .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary),
-            .font = dvui.themeGet().font_body.withSize(theme.font_size.small),
-            .padding = .{ .x = 8, .y = 10, .w = 0, .h = 3 },
-        });
-    } else {
-        var gap = dvui.box(@src(), .{ .dir = .vertical }, .{
-            .id_extra = id,
-            .expand = .horizontal,
-            .min_size_content = .{ .w = 0, .h = 8 },
-            .max_size_content = .{ .w = 0, .h = 8 },
-        });
-        gap.deinit();
-    }
+fn openSearch() void {
+    if (search_mod.currentScope() != .all) search_mod.changeSearchScope(.all);
+    state.app.router.navigate(.search);
+    focus_search_next_frame = true;
 }
-fn sidebarSection(label: []const u8, sources: []const state.DrawerTab, expanded: bool, id: usize) void {
-    sidebarHeading(label, expanded, id);
+
+const SidebarGroup = enum(u3) { watch, listen, read, web, manage };
+
+fn sidebarGroup(group: SidebarGroup, label: []const u8, expanded: bool) bool {
+    const bit = @as(u8, 1) << @backingInt(group);
+    const closed = state.app.sidebar_closed_groups & bit != 0;
+    const glyph = if (expanded)
+        (if (closed) icons.tvg.lucide.@"chevron-right" else icons.tvg.lucide.@"chevron-down")
+    else switch (group) {
+        .watch => icons.tvg.lucide.film,
+        .listen => icons.tvg.lucide.headphones,
+        .read => icons.tvg.lucide.@"book-open",
+        .web => icons.tvg.lucide.globe,
+        .manage => icons.tvg.lucide.layers,
+    };
+    const section_active = switch (group) {
+        .watch => state.app.router.current == .watching or anyBrowseSourceActive(&WATCH_SOURCES),
+        .listen => anyBrowseSourceActive(&LISTEN_SOURCES),
+        .read => anyBrowseSourceActive(&READ_SOURCES),
+        .web => browseSourceActive(.Web) or anyBrowseSourceActive(&CONNECTED_SOURCES),
+        .manage => switch (state.app.router.current) {
+            .downloads, .queue, .history, .assistant, .plugins, .agents => true,
+            else => false,
+        },
+    };
+    if (sidebarRow(label, glyph, closed and section_active, expanded, 9400 + @as(usize, @backingInt(group)), true)) {
+        state.app.sidebar_closed_groups ^= bit;
+        state.markConfigDirty();
+    }
+    return state.app.sidebar_closed_groups & bit == 0;
+}
+
+fn anyBrowseSourceActive(sources: []const state.DrawerTab) bool {
+    for (sources) |source| if (browseSourceActive(source)) return true;
+    return false;
+}
+
+fn sidebarSection(sources: []const state.DrawerTab, expanded: bool, id: usize) void {
     for (sources, 0..) |source, i| {
         if (sidebarButton(tabLabel(source), iconForTab(source), browseSourceActive(source), expanded, id + i + 1)) {
             state.app.browse_source = source;
@@ -1245,8 +1272,13 @@ fn sidebarSection(label: []const u8, sources: []const state.DrawerTab, expanded:
     }
 }
 fn sidebarButton(label: []const u8, glyph: []const u8, active: bool, expanded: bool, id: usize) bool {
+    return sidebarRow(label, glyph, active, expanded, id, false);
+}
+
+fn sidebarRow(label: []const u8, glyph: []const u8, active: bool, expanded: bool, id: usize, group_heading: bool) bool {
     var button: dvui.ButtonWidget = undefined;
     button.init(@src(), .{}, .{
+        .label = .{ .text = label },
         .id_extra = id,
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = 22 },
@@ -1256,7 +1288,7 @@ fn sidebarButton(label: []const u8, glyph: []const u8, active: bool, expanded: b
         .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
         .color_fill_press = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
         .border = dvui.Rect.all(0),
-        .color_text = @import("color_compat.zig").wrap(if (active) theme.colors.accent else theme.colors.text_secondary),
+        .color_text = @import("color_compat.zig").wrap(if (active) theme.colors.accent else if (group_heading) theme.colors.text_tertiary else theme.colors.text_secondary),
         .corners = theme.dims.rad_sm,
         .margin = dvui.Rect.all(0),
         .padding = .{ .x = 8, .y = 4, .w = 8, .h = 4 },
@@ -1265,9 +1297,10 @@ fn sidebarButton(label: []const u8, glyph: []const u8, active: bool, expanded: b
     if (id == 8703) anime_sidebar_rect = button.data().borderRectScale().r;
     if (id == 8701) movies_sidebar_rect = button.data().borderRectScale().r;
     if (@import("builtin").is_test) switch (id) {
+        9401 => listen_heading_for_test = button.data().borderRectScale().r,
         8610 => primary_sidebar_rects[0] = button.data().borderRectScale().r,
-        8609 => primary_sidebar_rects[1] = button.data().borderRectScale().r,
-        8611 => primary_sidebar_rects[2] = button.data().borderRectScale().r,
+        8611 => primary_sidebar_rects[1] = button.data().borderRectScale().r,
+        8612 => primary_sidebar_rects[2] = button.data().borderRectScale().r,
         else => {},
     };
     button.drawBackground();
@@ -1278,19 +1311,22 @@ fn sidebarButton(label: []const u8, glyph: []const u8, active: bool, expanded: b
         .color_fill = @import("color_compat.zig").wrap(theme.transparent),
     });
     const child = button.data().options.strip().override(button.style());
-    dvui.icon(@src(), label, glyph, .{}, child.override(.{
+    const disclosure = group_heading and expanded;
+    if (!disclosure) dvui.icon(@src(), label, glyph, .{}, child.override(.{
         .min_size_content = .{ .w = 18, .h = 18 },
         .max_size_content = .{ .w = 18, .h = 18 },
-        // Collapsed rail: centre the glyph so it lines up with the
-        // Settings/Logs footer icons below.
         .gravity_x = if (expanded) 0 else 0.5,
         .gravity_y = 0.5,
     }));
     if (expanded) dvui.labelNoFmt(@src(), label, .{}, child.override(.{
         .expand = .horizontal,
-        .font = dvui.themeGet().font_body.withSize(theme.font_size.body),
+        .font = if (group_heading) dvui.themeGet().font_heading.withSize(theme.font_size.small) else dvui.themeGet().font_body,
         .gravity_y = 0.5,
-        .margin = .{ .x = 8, .y = 0, .w = 0, .h = 0 },
+        .margin = .{ .x = if (group_heading) 0 else 8 },
+    }));
+    if (disclosure) dvui.icon(@src(), "Disclosure", glyph, .{}, child.override(.{
+        .min_size_content = theme.iconSize(.sm),
+        .gravity_y = 0.5,
     }));
     row.deinit();
     // A clicked row stays focused; the active fill + accent already mark it,
@@ -1342,8 +1378,8 @@ fn browseSourceSelect(dense: bool) ?state.DrawerTab {
             .corners = theme.dims.rad_lg,
         });
         defer choices.deinit();
-        const routes = [_]Route{ .agents, .home, .search, .watching };
-        const labels = [_][]const u8{ "Agents", i18n.t(.nav_home), "All content", i18n.t(.nav_watching) };
+        const routes = [_]Route{ .agents, .home, .search, .library, .watching };
+        const labels = [_][]const u8{ "Agents", i18n.t(.nav_home), i18n.t(.nav_search), i18n.t(.nav_library), i18n.t(.nav_watching) };
         for (routes, labels, 0..) |route, label, i| {
             if (dvui.menuItemLabel(@src(), label, .{}, .{
                 .id_extra = 8050 + i,
@@ -1353,8 +1389,7 @@ fn browseSourceSelect(dense: bool) ?state.DrawerTab {
                 .padding = dvui.Rect.all(theme.spacing.sm),
             }) != null) {
                 popup.close();
-                if (route == .search) search_mod.changeSearchScope(.all);
-                state.app.router.navigate(route);
+                if (route == .search) openSearch() else state.app.router.navigate(route);
             }
             if (route == .home and dvui.menuItemLabel(@src(), i18n.t(.nav_browser), .{}, .{
                 .id_extra = 8049,
@@ -1384,7 +1419,7 @@ fn navigationMenuItem(selected: state.DrawerTab, dense: bool) ?dvui.Rect.Natural
     const route = state.app.router.current;
     const label = if (route == .browse) tabLabel(selected) else switch (route) {
         .home => i18n.t(.nav_home),
-        .search => search_mod.currentScope().label(),
+        .search => if (search_mod.currentScope() == .all) i18n.t(.nav_search) else search_mod.currentScope().label(),
         .watching => i18n.t(.nav_watching),
         .downloads => i18n.t(.nav_downloads),
         .queue => i18n.t(.nav_queue),
@@ -1395,7 +1430,8 @@ fn navigationMenuItem(selected: state.DrawerTab, dense: bool) ?dvui.Rect.Natural
         .plugins => i18n.t(.nav_plugins),
         .system => i18n.t(.nav_logs),
         .agents => "Agents",
-        .connect => "Connect",
+        .library => i18n.t(.nav_library),
+        .connect => "Manage sources",
         .browse => unreachable,
     };
     const icon = if (route == .browse) iconForTab(selected) else switch (route) {
@@ -1685,6 +1721,7 @@ fn pluginTabIcon(t: router.PluginTab) []const u8 {
 
 var query_bounds: dvui.Rect.Physical = .{};
 var query_clear_bounds: dvui.Rect.Physical = .{};
+var focus_search_next_frame = false;
 var query_id: ?dvui.Id = null;
 var query_was_focused = false;
 var omnibox_prev_route: @TypeOf(state.app.router.current) = .home;

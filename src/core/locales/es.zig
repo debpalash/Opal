@@ -32,6 +32,7 @@ pub const strings = .{
     .drawer_expand = "Expandir panel",
     .drawer_hide = "Ocultar panel",
     // Web UI navigation
+    .nav_library = "Biblioteca",
     .nav_home = "Inicio",
     .nav_browse = "Explorar",
     .nav_playing = "Reproduciendo",
