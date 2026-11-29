@@ -96,6 +96,8 @@ pub const DeepLink = struct {
 };
 
 pub const SearchItem = struct {
+    movie: bool = false,
+    year: u16 = 0,
     title: [160]u8 = std.mem.zeroes([160]u8),
     title_len: usize = 0,
     detail: [96]u8 = std.mem.zeroes([96]u8),
@@ -178,6 +180,8 @@ pub fn parseSearchItems(allocator: std.mem.Allocator, body: []const u8, out: []S
             if (value == .integer) (std.fmt.bufPrint(&year_buf, "{d}", .{value.integer}) catch "") else ""
         else
             "";
+        result.movie = std.mem.eql(u8, kind, "movie");
+        result.year = std.fmt.parseInt(u16, year, 10) catch 0;
         const detail = if (year.len > 0)
             std.fmt.bufPrint(&result.detail, "Plex · {s} · {s}", .{ kind, year }) catch "Plex"
         else

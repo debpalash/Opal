@@ -717,7 +717,24 @@ pub fn uninstall(idx: usize) void {
 /// and region-specific trackers. glotorrents was dropped in 2026-11: glodls.to
 /// answers every client with a JavaScript challenge, so it returned nothing.
 /// Returns how many were installed.
-pub fn installStarterPack() usize {
+pub const StarterInstall = struct {
+    installed: usize = 0,
+    already_installed: usize = 0,
+    failed: usize = 0,
+
+    pub fn ready(self: StarterInstall) bool {
+        return self.installed + self.already_installed > 0;
+    }
+
+    pub fn message(self: StarterInstall) []const u8 {
+        if (self.failed > 0) return if (self.ready()) "Some sources are ready. Other source settings could not be saved." else "Opal could not save the source settings.";
+        if (self.installed > 0) return "Starter sources installed.";
+        if (self.already_installed > 0) return "Starter sources are already installed.";
+        return "The starter source catalog is unavailable.";
+    }
+};
+
+pub fn installStarterPack() StarterInstall {
     loadLocalManifest();
     catalog_mutex.lock();
     defer catalog_mutex.unlock();
@@ -727,7 +744,7 @@ pub fn installStarterPack() usize {
         "torrentscsv", "limetorrents",  "torlock",  "nyaa",
         "torrentio",   "subsplease",
     };
-    var installed: usize = 0;
+    var result: StarterInstall = .{};
     for (plugins[0..plugin_count]) |*pl| {
         const id = pl.idSlice();
         var wanted = false;
@@ -738,10 +755,15 @@ pub fn installStarterPack() usize {
             }
         }
         if (!wanted or pl.endpoints_len == 0) continue;
-        if (source_config.has(id)) continue;
-        if (writeSourceVersioned(id, pl.endpoints[0..pl.endpoints_len], pl.version[0..pl.version_len])) installed += 1;
+        if (source_config.has(id)) {
+            result.already_installed += 1;
+        } else if (writeSourceVersioned(id, pl.endpoints[0..pl.endpoints_len], pl.version[0..pl.version_len])) {
+            result.installed += 1;
+        } else {
+            result.failed += 1;
+        }
     }
-    return installed;
+    return result;
 }
 
 // ── Opt-in SFW manga source catalog ──────────────────────────────────────────
@@ -815,4 +837,38 @@ test "Anime provider bundled sources survive an older remote catalog" {
     try std.testing.expectEqualStrings("Remote", plugins[findPluginLocked("hianime").?].nameSlice());
     try std.testing.expect(plugins[findPluginLocked("animehub").?].endpoints_len > 0);
     try std.testing.expect(plugins[findPluginLocked("anidbapp").?].endpoints_len > 0);
+}
+
+test "Native global modals offline SDL pixel capture: starter installation recovers in place" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const env = struct {
+        extern "c" fn setenv([*:0]const u8, [*:0]const u8, c_int) c_int;
+        extern "c" fn unsetenv([*:0]const u8) c_int;
+    };
+    const testing = std.testing;
+    var temp = testing.tmpDir(.{});
+    defer temp.cleanup();
+    var path: [std.fs.max_path_bytes:0]u8 = @splat(0);
+    _ = try temp.dir.realPath(testing.io, &path);
+    const key = "XDG_CONFIG_HOME";
+    const original = if (io.getenv(key)) |v| try testing.allocator.dupeSentinel(u8, v, 0) else null;
+    defer if (original) |v| testing.allocator.free(v);
+    try testing.expectEqual(@as(c_int, 0), env.setenv(key, &path, 1));
+    defer {
+        _ = if (original) |v| env.setenv(key, v, 1) else env.unsetenv(key);
+        source_config.reload();
+    }
+    source_config.reload();
+    // A regular file where the source directory belongs makes every write
+    // fail, even when the tests run as root.
+    try temp.dir.writeFile(testing.io, .{ .sub_path = "opal", .data = "" });
+    const failure = installStarterPack();
+    try testing.expect(!failure.ready() and failure.failed > 0);
+    try temp.dir.deleteFile(testing.io, "opal");
+    const success = installStarterPack();
+    try testing.expect(success.ready() and success.installed > 0 and success.failed == 0);
+    const repeated = installStarterPack();
+    try testing.expectEqual(@as(usize, 0), repeated.installed);
+    try testing.expectEqual(success.installed, repeated.already_installed);
+    try testing.expect(!std.mem.eql(u8, failure.message(), repeated.message()));
 }

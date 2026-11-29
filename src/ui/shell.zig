@@ -884,9 +884,13 @@ fn omnibox(narrow: bool) void {
         var ask_buf: [state.app.magnet_buf.len]u8 = undefined;
         @memcpy(ask_buf[0..len], state.app.magnet_buf[0..len]);
         search_mod.cancelPendingMemorySearch();
+        if (@import("../services/profiles.zig").runningIsKid()) {
+            state.app.router.navigate(.assistant);
+            return;
+        }
         @import("../services/ask.zig").askButton(ask_buf[0..len]);
         @memset(&state.app.magnet_buf, 0);
-        if (state.app.ask_enabled) state.app.router.navigate(.home);
+        state.app.router.navigate(.assistant);
         return;
     }
     if ((!entered and !submitted) or len == 0) return;
@@ -918,8 +922,8 @@ fn omnibox(narrow: bool) void {
             const legacy_memory_mode = search_mod.memory_mode;
             search_mod.memory_mode = false;
             defer search_mod.memory_mode = legacy_memory_mode;
-            header.submitInput();
-            state.app.router.navigate(.home);
+            if (!@import("../services/profiles.zig").runningIsKid()) header.submitInput();
+            state.app.router.navigate(.assistant);
         },
         .open => openOmniboxTarget(text),
         .search => {
@@ -1060,6 +1064,7 @@ fn navRowInteract(row: *dvui.BoxWidget) bool {
 // ── Page dispatch ──
 
 pub fn renderPage(r: Route) !void {
+    defer @import("title_details.zig").render();
     switch (r) {
         .player => {
             // Player route: the grid (video/waveform cell) on the left, and — when
@@ -1105,7 +1110,7 @@ pub fn renderPage(r: Route) !void {
         },
         .connect => @import("connections.zig").render(),
         .settings => drawer.renderTabContent(.Settings),
-        .assistant => drawer.renderTabContent(.AI),
+        .assistant => if (comptime @import("../core/platform_pure.zig").mobile) drawer.renderTabContent(.AI) else if (!@import("profiles_ui.zig").blocksTab(.AI)) @import("home.zig").renderAssistant(),
         .search => if (search_mod.currentScope() == .wallpapers) @import("../services/wallpapers.zig").renderContent() else drawer.renderTabContent(.Search),
         .home => @import("home.zig").render(), // personal hub: metrics + lists
         .browse => {
@@ -1165,17 +1170,12 @@ pub fn renderSidebar(layout: sidebar_layout.Layout) void {
         .max_size_content = .{ .w = layout.sidebar - (if (touch) @as(f32, 1) else 9), .h = if (host.data().rect.h > 1) @max(0, host.data().rect.h - (if (layout.expanded) @as(f32, 53) else 93)) else std.math.floatMax(f32) },
         .padding = dvui.Rect.all(4),
     });
-    // Agents is the front door: automations and personalised content first.
-    if (comptime !@import("../core/platform_pure.zig").mobile) {
-        if (sidebarButton("Agents", icons.tvg.lucide.bot, state.app.router.current == .agents, layout.expanded, 8600)) state.app.router.navigate(.agents);
-    }
     const routes = [_]Route{ .home, .search, .watching };
     const labels = [_][]const u8{ i18n.t(.nav_home), "All content", i18n.t(.nav_watching) };
     const glyphs = [_][]const u8{ icons.tvg.lucide.house, icons.tvg.lucide.search, icons.tvg.lucide.tv };
     for (routes, labels, glyphs, 0..) |route, label, glyph, i| {
         if (sidebarButton(label, glyph, if (route == .search) allContentActive() else state.app.router.current == route, layout.expanded, 8610 + i)) {
             if (route == .search) search_mod.changeSearchScope(.all);
-            if (route == .home) @import("home.zig").showOverview();
             state.app.router.navigate(route);
         }
         if (route == .home and sidebarButton(i18n.t(.nav_browser), iconForTab(.Web), browseSourceActive(.Web), layout.expanded, 8609)) state.navigateToTabNow(.Web);
@@ -1186,6 +1186,9 @@ pub fn renderSidebar(layout: sidebar_layout.Layout) void {
     sidebarSection("Web", &CONNECTED_SOURCES, layout.expanded, 9000);
     if (sidebarButton("Connect", icons.tvg.lucide.plug, state.app.router.current == .connect, layout.expanded, 9090)) state.app.router.navigate(.connect);
     sidebarHeading("Manage", layout.expanded, 9100);
+    if (comptime !@import("../core/platform_pure.zig").mobile) {
+        if (sidebarButton("Agents", icons.tvg.lucide.bot, state.app.router.current == .agents, layout.expanded, 8600)) state.app.router.navigate(.agents);
+    }
     const manage_routes = [_]Route{ .downloads, .queue, .history, .assistant, .plugins };
     const manage_tabs = [_]state.DrawerTab{ .Downloads, .Queue, .History, .AI, .Plugins };
     for (manage_routes, manage_tabs, 0..) |route, tab, i| {
@@ -1351,7 +1354,6 @@ fn browseSourceSelect(dense: bool) ?state.DrawerTab {
             }) != null) {
                 popup.close();
                 if (route == .search) search_mod.changeSearchScope(.all);
-                if (route == .home) @import("home.zig").showOverview();
                 state.app.router.navigate(route);
             }
             if (route == .home and dvui.menuItemLabel(@src(), i18n.t(.nav_browser), .{}, .{

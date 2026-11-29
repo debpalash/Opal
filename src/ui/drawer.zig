@@ -420,6 +420,7 @@ pub fn renderDrawer() void {
 /// Render just the body for a given tab (no rail/chrome). Shared by the drawer
 /// and the page-shell so pages reuse the exact same content renderers.
 pub fn renderTabContent(tab: state.DrawerTab) void {
+    defer if (!state.app.page_shell_enabled) @import("title_details.zig").render();
     // Kid profiles: Settings / sources / AI setup / logs are locked.
     if (@import("profiles_ui.zig").blocksTab(tab)) return;
     // The Live TV programme-guide view is UI code in src/ui; services may not

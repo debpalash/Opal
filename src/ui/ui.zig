@@ -141,11 +141,14 @@ pub fn pollFileOpen() void {
         }
     }
     if (FileOpenState.pending.load(.acquire)) {
-        if (FileOpenState.file_path_len > 0 and state.app.active_player_idx < state.app.players.items.len) {
-            // Clamp the terminator index: a picker path that fills file_path exactly
-            // would otherwise write the NUL one byte past the buffer.
-            FileOpenState.file_path[@min(FileOpenState.file_path_len, FileOpenState.file_path.len - 1)] = 0;
-            state.app.players.items[state.app.active_player_idx].load_file(@ptrCast(&FileOpenState.file_path[0]));
+        if (FileOpenState.file_path_len > 0) {
+            @import("onboarding.zig").finish();
+            const path = FileOpenState.file_path[0..FileOpenState.file_path_len];
+            const browser = @import("../services/browser.zig");
+            if (@import("../services/reader_pure.zig").isLocalComicArchive(path) or browser.routeContent(path) == .torrent)
+                browser.loadContent(path)
+            else
+                browser.playDirect(.{ .url = path });
             logs.pushLog("info", "open", "Loaded local file", false);
         }
         FileOpenState.pending.store(false, .release);
@@ -337,4 +340,29 @@ pub fn renderWorkspaceModals() void {
     } else {
         ws_load_armed = null;
     }
+}
+
+test "Native global modals offline SDL pixel capture: picking the first file keeps playback through prewarm" {
+    const workers = @import("../core/workers.zig");
+    const browser = @import("../services/browser.zig");
+    workers.init();
+    defer workers.beginShutdownAndDrain(0);
+    browser.clearDeferredPlayback();
+    state.app.onboarded = false;
+    state.app.player_prewarm_ready.store(false, .release);
+    try std.testing.expectEqual(@as(usize, 0), state.app.players.items.len);
+
+    // A cancelled picker has no selected path and leaves Welcome available.
+    pollFileOpen();
+    try std.testing.expect(!state.app.onboarded);
+    const path = "/fixture/My first movie.mkv";
+    @memcpy(FileOpenState.file_path[0..path.len], path);
+    FileOpenState.file_path_len = path.len;
+    FileOpenState.pending.store(true, .release);
+    pollFileOpen();
+    try std.testing.expect(state.app.onboarded);
+    const request = browser.popDeferredPlaybackForTest() orelse return error.LostPickedFile;
+    try std.testing.expectEqualStrings(path, request.url.bytes[0..request.url.len]);
+    pollFileOpen();
+    try std.testing.expect(browser.popDeferredPlaybackForTest() == null);
 }

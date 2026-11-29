@@ -25,6 +25,7 @@ const transparent = theme.transparent;
 
 const STRIP_MAX: usize = 24; // cap cards per strip (perf)
 pub var shelf_actions_visible_for_test = false;
+pub var continue_visible_for_test = false;
 const SCROLLBAR_HOLD_NS: i128 = 900 * std.time.ns_per_ms;
 
 // Scrollbars are useful feedback while content is moving, but permanent rails
@@ -50,16 +51,6 @@ fn noteUserScroll(slot: usize, delta: dvui.Point, id: dvui.Id) void {
 var chat_si: dvui.ScrollInfo = .{};
 var chat_last_sig: u64 = 0;
 
-// Logo-click escape hatch: view the Home overview while a conversation
-// exists. Cleared automatically when the conversation grows (new submit).
-var overview_requested: bool = false;
-var overview_seen_count: usize = 0;
-
-/// Called by the shell brand button: show the hub even mid-conversation.
-pub fn showOverview() void {
-    overview_requested = true;
-    overview_seen_count = @import("../services/ai_chat.zig").message_count;
-}
 var chat_sidebar_open: bool = true; // Claude-style history rail (auto-hidden when narrow)
 
 pub fn render() void {
@@ -75,26 +66,8 @@ pub fn render() void {
         if (state.app.tmdb.watchlist.items.len > 0) posterStrip("Watchlist", icons.tvg.lucide.bookmark, &state.app.tmdb.watchlist, .Watchlist, 2, card_w);
         if (state.app.tmdb.favorites.items.len > 0) posterStrip("Favorites", icons.tvg.lucide.star, &state.app.tmdb.favorites, .Favorites, 3, card_w);
         if (state.app.tmdb.results.items.len == 0) components.loadingState("Loading your catalog…");
-        tmdb.renderPosterDetails(&state.app.tmdb.results);
         return;
     }
-    // Home is the conversational console: once a conversation exists the page
-    // IS the chat (transcript + pinned composer, like ChatGPT/Claude); when
-    // idle it's a hero prompt over the media hub (rails + stats).
-    const ai_chat = @import("../services/ai_chat.zig");
-    // A new message while overviewing pulls the page back into the chat.
-    if (overview_requested and ai_chat.message_count != overview_seen_count)
-        overview_requested = false;
-    const has_chat = @import("home_pure.zig").chatModeActive(
-        ai_chat.message_count,
-        ai_chat.is_generating.load(.acquire),
-        overview_requested,
-    );
-    if (has_chat) {
-        renderChatMode();
-        return;
-    }
-
     var user_scroll: dvui.Point = .{};
     var scroll = dvui.scrollArea(@src(), .{
         .vertical_bar = scrollbarMode(0),
@@ -167,6 +140,7 @@ pub fn render() void {
     // comics and novels all use the unified library read model, so Home never
     // repeats the same intent across several "Continue" rows.
     const has_continue = renderLibraryContinueRail(card_w);
+    if (@import("builtin").is_test) continue_visible_for_test = has_continue;
     _ = renderTrendingRail(card_w);
     // "Coming up" — poster cards (like Trending) with next-episode countdowns
     // + EZTV availability for the shows the user watches.
@@ -713,7 +687,7 @@ fn renderChatSidebar() void {
     }
 }
 
-fn renderChatMode() void {
+pub fn renderAssistant() void {
     const ai_chat = @import("../services/ai_chat.zig");
     const grid = @import("grid.zig");
 
@@ -934,14 +908,26 @@ fn renderChatMode() void {
                 var sp = dvui.box(@src(), .{}, .{ .expand = .horizontal });
                 sp.deinit();
             }
-            // Clear chat — two-step confirm; returns Home to the idle hub.
+            // Clear the conversation after confirmation.
             if (@import("components.zig").confirmDangerButton(@src(), "Clear chat", 0)) {
                 ai_chat.clearHistory();
                 chat_last_sig = 0;
             }
         }
 
-        @import("header.zig").renderUrlInput(true);
+        var composer = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+        defer composer.deinit();
+        var input = dvui.textEntry(@src(), .{ .text = .{ .buffer = &ai_chat.input_buf }, .placeholder = "Ask about your media…" }, .{ .expand = .horizontal });
+        const entered = input.enter_pressed;
+        input.deinit();
+        @import("header.zig").renderChatVoiceButtons(true);
+        if (components.actionButton(@src(), "Send", .primary, 0) or entered) {
+            ai_chat.input_len = std.mem.sliceTo(&ai_chat.input_buf, 0).len;
+            if (@import("../services/ask.zig").tryRoute(ai_chat.input_buf[0..ai_chat.input_len])) {
+                @memset(&ai_chat.input_buf, 0);
+                ai_chat.input_len = 0;
+            } else if (ai_chat.input_len > 0) ai_chat.trySendMessage();
+        }
     }
 }
 
@@ -1003,9 +989,48 @@ const LibSlot = struct {
     h: u32 = 0,
     fetching: bool = false,
     url_hash: u64 = 0,
+    active: bool = false,
+    done: std.atomic.Value(bool) = .init(false),
+    retry_after_ms: i64 = 0,
+
+    fn prepare(self: *LibSlot, url: []const u8, private: bool) bool {
+        const poster = @import("../core/poster.zig");
+        const hash = std.hash.Fnv1a_64.hash(url);
+        if (self.active) {
+            if (!self.done.load(.acquire)) return false;
+            self.active = false;
+            if (self.pixels == null) self.retry_after_ms = @import("../core/io_global.zig").monotonicMilliTimestamp() + 30_000;
+        }
+        if (self.url_hash != hash) {
+            poster.deinitPoster(&self.pixels, &self.tex);
+            if (self.blur_tex) |blur| dvui.textureDestroyLater(blur);
+            self.* = .{ .url_hash = hash };
+        }
+        if (url.len == 0) return false;
+        if (private) uploadPrivacyBlur(self);
+        _ = poster.uploadIfReady(&self.pixels, self.w, self.h, &self.tex);
+        if (self.tex == null and self.pixels == null and @import("../core/io_global.zig").monotonicMilliTimestamp() >= self.retry_after_ms) {
+            self.done.store(false, .release);
+            self.active = poster.fetchAsyncPublished(url, &self.pixels, &self.w, &self.h, &self.fetching, &self.done);
+        }
+        return self.tex != null;
+    }
 };
 var lib_slots: [24]LibSlot = @as([24]LibSlot, @splat(.{}));
 var continue_slots: [24]LibSlot = @as([24]LibSlot, @splat(.{}));
+
+/// Called after the poster worker drain, before the renderer is destroyed.
+pub fn deinitLibraryArt() void {
+    const poster = @import("../core/poster.zig");
+    for ([_][]LibSlot{ &lib_slots, &continue_slots }) |slots| {
+        for (slots) |*slot| {
+            if (slot.active and !slot.done.load(.acquire)) continue;
+            poster.deinitPoster(&slot.pixels, &slot.tex);
+            poster.deinitPoster(&slot.pixels, &slot.blur_tex);
+            slot.* = .{};
+        }
+    }
+}
 
 /// Route a library row by its `kind`. Every kind a producer writes must land
 /// here — a row that can't be reopened is worse than no row:
@@ -1016,7 +1041,7 @@ var continue_slots: [24]LibSlot = @as([24]LibSlot, @splat(.{}));
 ///   podcast          → `podcast|<url>|<art>|<show>|<title>`; replay + mpv seeks
 ///   everything else  → browser.resumePlayback (files, magnets, http)
 pub fn openLibItem(item: *const library_pure.LibraryItem) void {
-    const link = item.deep_link[0..@min(item.deep_link_len, item.deep_link.len)];
+    const link = library_store.homeActionText(item, .deep_link, dvui.currentWindow().arena()) orelse return state.showToast("This item is no longer available");
     if (link.len == 0) return;
     const kind = item.kind[0..@min(item.kind_len, item.kind.len)];
     const title = item.title[0..@min(item.title_len, item.title.len)];
@@ -1039,26 +1064,34 @@ pub fn openLibItem(item: *const library_pure.LibraryItem) void {
     }
 }
 
-/// Returns true if the rail rendered (has favorites). Cross-vertical — surfaces
-/// IPTV/music/etc. favorites the TMDB rails can't.
+/// Only visible, in-progress items contribute to the Home layout.
 pub fn renderLibraryContinueRail(card_w: f32) bool {
-    var items: [24]library_pure.LibraryItem = undefined;
-    const n = library_store.loadContinue(items[0..]);
-    const hidden = library_store.hiddenContinueCount();
-    return renderLibraryItemsRail(items[0..n], "Continue", icons.tvg.lucide.play, 7600, card_w, continue_slots[0..], hidden);
+    var items: [32]library_pure.LibraryItem = undefined;
+    const loaded = library_store.loadContinue(&items);
+    var n = loaded;
+    if (state.app.continue_hide_nsfw or state.app.nsfw_filter_enabled) {
+        n = 0;
+        for (items[0..loaded], 0..) |*item, i| {
+            const title = item.title[0..item.title_len];
+            if (@import("../services/iptv_pure.zig").isNsfw(title, item.deep_link[0..item.deep_link_len]) or
+                @import("../services/anime_pure.zig").titleLooksAdult(title)) continue;
+            if (i != n) items[n] = item.*;
+            n += 1;
+        }
+    }
+    return renderLibraryItemsRail(items[0..n], "Continue", icons.tvg.lucide.play, 7600, card_w, continue_slots[0..]);
 }
 
 fn renderLibraryRail(card_w: f32) bool {
     var items: [24]library_pure.LibraryItem = undefined;
     const n = library_store.loadFavorites(items[0..]);
-    return renderLibraryItemsRail(items[0..n], "Your Library", icons.tvg.lucide.@"library-big", 7700, card_w, lib_slots[0..], 0);
+    return renderLibraryItemsRail(items[0..n], "Your Library", icons.tvg.lucide.@"library-big", 7700, card_w, lib_slots[0..]);
 }
 
-fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []const u8, heading_icon: []const u8, base_id: usize, card_w: f32, slots: []LibSlot, hidden_count: usize) bool {
+fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []const u8, heading_icon: []const u8, base_id: usize, card_w: f32, slots: []LibSlot) bool {
     const n = @min(items.len, slots.len);
     const manage_continue = base_id == 7600;
-    // Nothing to resume and nothing to restore: no orphan heading.
-    if (n == 0 and hidden_count == 0) return false;
+    if (n == 0) return false;
 
     // Header (icon + label; no TMDB "See all").
     {
@@ -1084,11 +1117,11 @@ fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []co
         if (manage_continue) {
             var spacer = dvui.box(@src(), .{}, .{ .id_extra = base_id + 3, .expand = .horizontal });
             spacer.deinit();
-            if (hidden_count > 0 and components.iconButton(@src(), icons.tvg.lucide.@"rotate-ccw", "Restore removed Continue items", false)) {
+            if (library_store.hiddenContinueCount() > 0 and components.actionButton(@src(), "Restore hidden items", .secondary, base_id)) {
                 library_store.restoreHiddenContinue();
                 dvui.refresh(null, @src(), null);
             }
-            if (n > 0 and components.iconButton(@src(), icons.tvg.lucide.@"trash-2", "Remove all Continue items · keeps progress", false)) {
+            if (components.iconButton(@src(), icons.tvg.lucide.@"trash-2", "Remove all Continue items · keeps progress", false)) {
                 library_store.hideAllContinue();
                 dvui.refresh(null, @src(), null);
                 return true;
@@ -1096,13 +1129,11 @@ fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []co
         }
     }
 
-    if (n == 0) return true;
-
     const poster_h = card_w * 1.5;
-    // Title line, plus (Continue only) a caption row with the pin/remove
+    // Two title lines, plus (Continue only) a caption row with the pin/remove
     // controls. The rail is exactly one card tall — reserving the TMDB shelf
     // footprint here left a large dead band under Continue.
-    const footer: media_card.Footer = .{ .title_lines = 1, .action_row = manage_continue };
+    const footer: media_card.Footer = .{ .title_lines = 2, .action_row = manage_continue };
     const card_chrome = media_card.footerHeight(footer);
     const rail_h = poster_h + card_chrome + 2 * media_card.pure.MARGIN;
     const scrollbar_slot: usize = if (base_id == 7600) 6 else 7;
@@ -1128,13 +1159,9 @@ fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []co
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = base_id + 1 });
     defer row.deinit();
 
-    const poster = @import("../core/poster.zig");
     var i: usize = 0;
     while (i < n) : (i += 1) {
         const item = &items[i];
-        if (manage_continue and (state.app.continue_hide_nsfw or state.app.nsfw_filter_enabled) and
-            (@import("../services/iptv_pure.zig").isNsfw(item.title[0..item.title_len], item.deep_link[0..item.deep_link_len]) or
-                @import("../services/anime_pure.zig").titleLooksAdult(item.title[0..item.title_len]))) continue;
         var card = media_card.begin(@src(), .{ .id = i + base_id + 10, .width = card_w, .aspect = .poster, .footer = footer });
         defer card.end();
         const hovered = card.hovered();
@@ -1144,27 +1171,10 @@ fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []co
 
         const slot = &slots[i];
         const purl = item.poster[0..@min(item.poster_len, item.poster.len)];
-        if (purl.len > 0) {
-            const h = std.hash.Fnv1a_64.hash(purl);
-            if (slot.url_hash != h and !slot.fetching) {
-                poster.deinitPoster(&slot.pixels, &slot.tex);
-                if (slot.blur_tex) |tex| dvui.textureDestroyLater(tex);
-                slot.blur_tex = null;
-                slot.w = 0;
-                slot.h = 0;
-                slot.url_hash = h;
-            }
-            if (manage_continue and state.app.continue_private) uploadPrivacyBlur(slot);
-            _ = poster.uploadIfReady(&slot.pixels, slot.w, slot.h, &slot.tex);
-            if (slot.tex == null and !slot.fetching and slot.pixels == null)
-                poster.fetchAsync(purl, &slot.pixels, &slot.w, &slot.h, &slot.fetching);
-        }
+        const has_art = slot.prepare(purl, manage_continue and state.app.continue_private);
         const glyph = if (manage_continue) kindIcon(kind) else heading_icon;
-        if (revealed) {
-            media_card.art(slot.tex, .{ .loading = slot.fetching, .placeholder = glyph });
-        } else {
-            media_card.art(slot.blur_tex, .{ .placeholder = glyph });
-        }
+        const artwork = if (!has_art) null else if (revealed) slot.tex else slot.blur_tex;
+        media_card.art(artwork, .{ .loading = purl.len > 0 and slot.active, .placeholder = glyph });
         if (manage_continue and revealed) media_card.badge(.top_left, kindLabel(kind), if (item.home_pinned) .accent else .glass);
         if (manage_continue and std.math.isFinite(item.percent)) media_card.progress(card_w, item.percent / 100);
         if (card.endCover()) openLibItem(item);
@@ -1172,7 +1182,7 @@ fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []co
         var t_safe: [200]u8 = undefined;
         const visible_title = @import("../core/text.zig").safeUtf8Buf(item.title[0..@min(item.title_len, item.title.len)], &t_safe);
         if (revealed) {
-            if (media_card.title(visible_title, 1)) openLibItem(item);
+            if (media_card.title(visible_title, footer.title_lines)) openLibItem(item);
         } else {
             renderPrivateTitle(i + base_id + 50, card_w);
         }
@@ -1198,13 +1208,15 @@ fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []co
         media_card.rowText(caption, card_w - (if (show_pin) @as(f32, 56) else 32), .secondary);
         media_card.spacer();
         if (show_pin and media_card.iconAction(@src(), icons.tvg.lucide.pin, if (item.home_pinned) "Unpin from front" else "Pin to front", i, item.home_pinned)) {
-            library_store.setHomePinned(item.kind[0..item.kind_len], item.item_id[0..item.item_id_len], !item.home_pinned);
+            const id = library_store.homeActionText(item, .item_id, dvui.currentWindow().arena()) orelse continue;
+            library_store.setHomePinned(item.kind[0..item.kind_len], id, !item.home_pinned);
             dvui.refresh(null, @src(), null);
         }
         // Always available, including while a private card is masked.
         // This hides only the Home column and preserves resume progress.
         if (media_card.iconAction(@src(), icons.tvg.lucide.x, "Remove from Continue · keeps progress", i, false)) {
-            library_store.setHomeHidden(item.kind[0..item.kind_len], item.item_id[0..item.item_id_len], true);
+            const id = library_store.homeActionText(item, .item_id, dvui.currentWindow().arena()) orelse continue;
+            library_store.setHomeHidden(item.kind[0..item.kind_len], id, true);
             dvui.refresh(null, @src(), null);
         }
     }

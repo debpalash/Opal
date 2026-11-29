@@ -1041,6 +1041,7 @@ pub fn appDeinit() void {
     @import("services/wallpapers.zig").deinit();
     @import("ui/wallpaper_image.zig").deinit();
     @import("ui/anime_images.zig").deinit();
+    @import("ui/home.zig").deinitLibraryArt();
     @import("ui/podcasts_ui.zig").deinitPosters();
     @import("services/tv_library.zig").deinitPosters();
     state.app.tmdb.results.deinit(@import("core/alloc.zig").allocator);

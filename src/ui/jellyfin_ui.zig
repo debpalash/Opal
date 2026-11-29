@@ -37,7 +37,7 @@ var search_buf: [256]u8 = std.mem.zeroes([256]u8);
 pub fn renderContent() void {
     frame_view = jf.desktopSnapshot();
     if (!frame_view.connected) {
-        renderLoginForm();
+        renderLoginForm(false);
         return;
     }
 
@@ -61,7 +61,7 @@ pub fn renderContent() void {
 // Login Form
 // ══════════════════════════════════════════════════════════
 
-fn renderLoginForm() void {
+fn renderLoginForm(in_title_dialog: bool) void {
     if (!login_initialized) {
         const initial = if (frame_view.server_len > 0)
             frame_view.server[0..frame_view.server_len]
@@ -85,7 +85,9 @@ fn renderLoginForm() void {
         .padding = dvui.Rect.all(4),
     });
     defer setup.deinit();
-    components.pageHeading(@src(), "Connect Jellyfin / Emby", "Bring your server's movies, shows, and music into Opal. Enter your server address and sign in below.");
+    if (in_title_dialog) {
+        _ = dvui.label(@src(), "Connect Jellyfin / Emby", .{}, .{ .font = dvui.themeGet().font_heading });
+    } else components.pageHeading(@src(), "Connect Jellyfin / Emby", "Bring your server's movies, shows, and music into Opal. Enter your server address and sign in below.");
     components.bodyText(@src(), "For Emby, include /emby in the server address if your server requires it.", theme.colors.text_secondary);
 
     // Form
@@ -678,5 +680,5 @@ fn iconForCollectionType(ct: []const u8) []const u8 {
 
 pub fn renderConnectionEditor() void {
     frame_view = jf.desktopSnapshot();
-    renderLoginForm();
+    renderLoginForm(true);
 }

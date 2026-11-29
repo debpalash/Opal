@@ -210,7 +210,7 @@ def test_podcasts_wired():
             f"pub fn {fn}" in svc for fn in ("searchPodcasts", "loadEpisodes", "playEpisode")
         ),
         "itunes endpoint": "itunes.apple.com/search?media=podcast" in svc,
-        "enclosure→mpv": "loadContentDirect" in svc,
+        "enclosure→mpv": "playRecording(e.audio_url" in svc and '@import("browser.zig").playDirect(' in svc,
         "pure parsers": "pub fn parseItunes" in pure and "pub fn parseRssEpisodes" in pure,
         "remote routes": '/podcasts/search' in rem and '/podcasts/play' in rem,
         "web tab": 'id="page-podcasts"' in web and "loadPodcasts(" in web,

@@ -1219,13 +1219,27 @@ pub fn renderSearchContent() void {
         renderShellSearchControls(false);
     }
     refreshSearchView();
-    if (view_cache.query_len == 0 and currentScope() == .all and !connected_feed_started) {
-        connected_feed_started = true;
-        _ = @import("resolver.zig").resolveTracked("", "connected");
-        refreshSearchView();
-    } else if (view_cache.query_len > 0) connected_feed_started = false;
+    const connections = @import("../ui/connections.zig");
+    const browsing_libraries = view_cache.query_len == 0 and currentScope() == .all;
+    const needs_library = browsing_libraries and !connections.hasContentLibrary();
+    if (browsing_libraries and !needs_library) {
+        if (!connected_feed_started) {
+            connected_feed_started = true;
+            _ = @import("resolver.zig").resolveTracked("", "connected");
+            refreshSearchView();
+        }
+    } else connected_feed_started = false;
     if (filters_open) renderSearchFilters();
     renderActiveSearchFilters();
+    if (needs_library) {
+        @import("search_preview.zig").stop();
+        if (@import("profiles.zig").runningIsKid()) {
+            connections.closeInlineEditor();
+            components.emptyState(icons.tvg.lucide.library, "No libraries connected", "Search for a title, or ask a grown-up to connect a library.");
+        } else connections.renderInline();
+        return;
+    }
+    connections.closeInlineEditor();
     renderUniversalResults();
 }
 
@@ -1726,7 +1740,11 @@ fn renderUniversalResults() void {
             if (group.category == .releases) releases += 1 else titles += 1;
         }
         var count_buf: [128]u8 = undefined;
-        const count = std.fmt.bufPrint(&count_buf, "{d} titles · {d} other releases{s}", .{ titles, releases, if (view_cache.loading) " · searching…" else "" }) catch "Results";
+        const count = std.fmt.bufPrint(&count_buf, "{d} title{s} · {d} other release{s}{s}", .{
+            titles,   if (titles == 1) "" else "s",
+            releases, if (releases == 1) "" else "s",
+            if (view_cache.loading) " · searching…" else "",
+        }) catch "Results";
         _ = dvui.label(@src(), "{s}", .{count}, .{ .color_text = .{ .color = theme.colors.text_secondary }, .padding = dvui.Rect.all(theme.spacing.sm) });
     }
     // Recall: "From your library" + "Moments" above the source results.
@@ -1748,9 +1766,7 @@ fn renderUniversalResults() void {
         } else if (currentScope() != .all) {
             components.emptyState(icons.tvg.lucide.search, "Search this collection", "Enter a title above.");
         } else {
-            components.emptyState(icons.tvg.lucide.library, "No connected content yet", "Search above or connect a library.");
-            if (components.actionButton(@src(), "Connect", .secondary, 0)) state.app.router.navigate(.connect);
-            if (components.actionButton(@src(), "Refresh", .secondary, 0)) invalidateConnectedFeed();
+            if (components.emptyStateCta(icons.tvg.lucide.library, "No library items to show", "Check that your library is online and has items to browse.", "Refresh")) invalidateConnectedFeed();
         }
         return;
     }
@@ -1781,7 +1797,7 @@ fn renderUniversalResults() void {
         } else if (action.source > 0) {
             const picked = resolver.withSource(item, action.source);
             resolver.playResolvedItem(&picked);
-        } else resolver.playResolvedItem(item);
+        } else resolver.openSearchItem(item);
     }
 }
 

@@ -988,23 +988,8 @@ def test_release_notes():
 
 @test("First-run onboarding actually runs on first run", "Build")
 def test_onboarding_first_run():
-    """Issue #21: "its kinda confusing, the whole ui so maybe onboarding is
-    needed" — and, relatedly, "TMDB show no output when i click on any movie".
-
-    Opal ships with NO sources, so search and "click a movie" (which runs a
-    universal search) return nothing until the starter pack is installed. The
-    wizard whose first card installs it was disabled two ways: `onboarded`
-    defaulted to true, and render() returned unless `replay_active`, which only
-    Settings > About sets. So the first-run wizard never ran on first run —
-    every new user landed on the full UI with no sources and no orientation.
-
-    It was switched off back when the wizard was a macOS/brew dependency
-    checklist that only nagged Windows users; it is now three cross-platform
-    decisions plus a feature tour, so the reason no longer holds.
-
-    Existing installs stay untouched: config.load() honours a persisted
-    `onboarded` row and grandfathers configs that already carry a real TMDB key
-    or installed sources."""
+    """Welcome opens on a fresh profile. Source setup is available on the
+    selected film, so local playback and browsing need no setup."""
     ob = _src("src/ui/onboarding.zig")
     st = _src("src/core/state.zig")
     cf = _src("src/core/config.zig")
@@ -1020,8 +1005,9 @@ def test_onboarding_first_run():
         # Existing installs must not be nagged.
         "grandfathers old installs": "if (!state.app.onboarded and" in cf and "anyInstalled()" in cf,
         "still replayable": "pub fn replay()" in ob,
-        # The card that fixes "no results anywhere".
-        "offers starter sources": "installStarterPack()" in ob,
+        "opens a local file": "triggerFileOpen()" in ob,
+        "browses the catalog": "Browse movies & TV" in ob,
+        "offers sources on the title": "installStarterPack()" in _src("src/ui/title_details.zig"),
     }
     missing = [k for k, v in checks.items() if not v]
     if missing:

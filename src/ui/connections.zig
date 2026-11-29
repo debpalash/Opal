@@ -23,9 +23,11 @@ const providers = [_]struct { id: Provider, name: []const u8, icon: []const u8, 
     .{ .id = .jackett, .name = "Torrent indexers", .icon = icons.tvg.lucide.magnet, .detail = "Jackett · configured trackers", .tab = .Search },
 };
 var editing: ?Provider = null;
+var inline_editor: ?Provider = null;
 pub fn resetEditorForTest() void {
     if (!@import("builtin").is_test) @compileError("test only");
     editing = null;
+    inline_editor = null;
 }
 pub fn editWallpapers() void {
     editing = .wallpapers;
@@ -40,9 +42,27 @@ pub fn render() void {
     if (@import("profiles_ui.zig").blocksKid()) return;
     if (@import("../services/jackett_server.zig").takeConnectionRequest()) editing = .jackett;
     @import("../services/search.zig").invalidateConnectedFeed();
-    if (editing) |provider| {
+    renderProviders(&editing, false);
+}
+
+pub fn hasContentLibrary() bool {
+    return isConnected(.jellyfin) or plex.connectionSnapshot().server_len > 0 or
+        isConnected(.audiobooks) or isConnected(.reading) or isConnected(.music);
+}
+
+pub fn renderInline() void {
+    if (@import("profiles_ui.zig").blocksKid()) return;
+    renderProviders(&inline_editor, true);
+}
+
+pub fn closeInlineEditor() void {
+    inline_editor = null;
+}
+
+fn renderProviders(editor: *?Provider, embedded: bool) void {
+    if (editor.*) |provider| {
         var bar = @import("browse_filters.zig").begin(@src());
-        if (components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Connections", false)) editing = null;
+        if (components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Connections", false)) editor.* = null;
         bar.deinit();
         switch (provider) {
             .jellyfin => @import("jellyfin_ui.zig").renderConnectionEditor(),
@@ -64,12 +84,16 @@ pub fn render() void {
     defer scroll.deinit();
     var content = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = dvui.Rect.all(12) });
     defer content.deinit();
-    var active: usize = 0;
-    for (providers) |provider| if (isConnected(provider.id)) {
-        active += 1;
-    };
-    var count_buf: [40]u8 = undefined;
-    surfaces.heading(@src(), "Your connections", std.fmt.bufPrint(&count_buf, "{d} of {d} configured", .{ active, providers.len }) catch "Libraries");
+    if (embedded) {
+        surfaces.heading(@src(), "Connect a library", "Choose a service to see its content here.");
+    } else {
+        var active: usize = 0;
+        for (providers) |provider| if (isConnected(provider.id)) {
+            active += 1;
+        };
+        var count_buf: [40]u8 = undefined;
+        surfaces.heading(@src(), "Your connections", std.fmt.bufPrint(&count_buf, "{d} of {d} configured", .{ active, providers.len }) catch "Libraries");
+    }
     var cards = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal });
     defer cards.deinit();
     const available = @max(270, cards.data().contentRect().w);
@@ -142,7 +166,7 @@ pub fn render() void {
         var space = dvui.box(@src(), .{}, .{ .expand = .vertical });
         space.deinit();
         var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .y = 10 } });
-        if (components.actionButton(@src(), if (connected) "Edit" else "Connect", .secondary, i)) editing = provider.id;
+        if (components.actionButton(@src(), if (connected) "Edit" else "Connect", .secondary, i)) editor.* = provider.id;
         if (connected and components.actionButton(@src(), "Browse", .primary, i + 100)) {
             if (provider.id == .music) _ = music.selectSource(music.SRC_SUBSONIC);
             state.navigateToTab(provider.tab);
@@ -150,6 +174,7 @@ pub fn render() void {
         actions.deinit();
         card.deinit();
     }
+    if (embedded) return;
     var together = dvui.box(@src(), .{ .dir = .vertical }, .{
         .id_extra = 99,
         .min_size_content = .{ .w = card_width, .h = 184 },

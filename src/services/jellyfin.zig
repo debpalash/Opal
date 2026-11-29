@@ -878,6 +878,10 @@ pub fn drainTranscodeRecovery() void {
 }
 
 pub fn playItem(item_id: []const u8) void {
+    playItemWithMetadata(item_id, "", cachedItemResume(item_id));
+}
+
+pub fn playItemWithMetadata(item_id: []const u8, selected_title: []const u8, resume_secs: ?f64) void {
     const jp = @import("jellyfin_pure.zig");
     if (!jp.validItemId(item_id)) return;
     const server = state.app.jf.server_url[0..state.app.jf.server_url_len];
@@ -901,7 +905,7 @@ pub fn playItem(item_id: []const u8) void {
     var deep_buf: [128]u8 = undefined;
     const deep = std.fmt.bufPrint(&deep_buf, "opal://jellyfin/video/{s}", .{item_id}) catch return;
     var title_buf: [256]u8 = undefined;
-    const title = cachedItemName(item_id, &title_buf);
+    const title = if (selected_title.len > 0) selected_title else cachedItemName(item_id, &title_buf);
     var art_buf: [512]u8 = undefined;
     const art = jp.primaryImageUrl(server, item_id, token, &art_buf) orelse "";
     @import("browser.zig").playDirect(.{
@@ -911,7 +915,7 @@ pub fn playItem(item_id: []const u8) void {
         .restore_target = deep,
         .art_url = art,
         .title = title,
-        .resume_position_secs = cachedItemResume(item_id),
+        .resume_position_secs = resume_secs,
         .headers = &headers,
     });
     state.showToast("Playing from Jellyfin");

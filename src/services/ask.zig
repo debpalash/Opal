@@ -107,18 +107,15 @@ pub fn tryRoute(input: []const u8) bool {
     return true;
 }
 
-/// The Ask button: like `tryRoute`, but with the mode off it says how to turn it
-/// on instead of falling back to the local model (the user pressed Ask).
+/// Explicit Ask opens a conversation. Without the agent integration, leave
+/// the text in the local composer's draft for the user to send.
 pub fn askButton(input: []const u8) void {
-    if (!state.app.ask_enabled) {
-        state.showToast("Turn on Ask Opal in Settings > Agent Access");
-        return;
-    }
-    if (installedAgent() == null) {
-        state.showToast("Ask Opal needs Claude Code or Codex on your PATH");
-        return;
-    }
-    _ = tryRoute(input);
+    if (tryRoute(input)) return;
+    const draft = @import("../core/text.zig").safeUtf8(input[0..@min(input.len, ai_chat.input_buf.len - 1)]);
+    @memset(&ai_chat.input_buf, 0);
+    @memcpy(ai_chat.input_buf[0..draft.len], draft);
+    ai_chat.input_len = draft.len;
+    if (state.app.ask_enabled) state.showToast("Coding agent unavailable. You can send this to the local assistant.");
 }
 
 fn pushMessages(question: []const u8, agent: Agent) ?usize {
@@ -150,6 +147,7 @@ fn setMessageText(idx: usize, text: []const u8) void {
 }
 
 const Ctx = struct {
+    media_title: pure.Text(192) = .{},
     question: [pure.QUESTION_MAX]u8,
     question_len: usize,
     agent: Agent,
@@ -223,6 +221,12 @@ fn start(agent: Agent, question: []const u8) void {
         .today_len = 0,
         .epoch = cancel_gen.load(.acquire),
     };
+    if (state.app.active_player_idx < state.app.players.items.len) {
+        const player = state.app.players.items[state.app.active_player_idx];
+        const title = player.np_title[0..player.np_title_len];
+        if (std.mem.indexOfAny(u8, title, "/\\") == null and !std.mem.startsWith(u8, title, "magnet:"))
+            ctx.media_title.set(@import("../core/text.zig").safeUtf8(title[0..@min(title.len, ctx.media_title.buf.len)]));
+    }
     @memcpy(ctx.question[0..question.len], question);
     const today = pure.dateText(&ctx.today, io_g.milliTimestamp());
     ctx.today_len = today.len;
@@ -378,6 +382,7 @@ fn run(ctx: Ctx) void {
         .out_file = out_file,
         .preset = true,
         .fast = ctx.fast,
+        .media_title = ctx.media_title.slice(),
     }, ctx.port) orelse return fail(&ctx, .setup, 0);
 
     const output = alloc.alloc(u8, 512 * 1024) catch return fail(&ctx, .setup, 0);

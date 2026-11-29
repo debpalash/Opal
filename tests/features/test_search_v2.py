@@ -108,12 +108,13 @@ def test_search_v2_native_view():
         "sort popup closes on selection": "popup.close();" in _between(search, "fn searchSelectImpl(", "const CONTENT_LABELS"),
         "compact sort popup": "searchSelectImpl(91300, &SORT_LABELS, @intFromEnum(view_sort), dense)" in controls and "&SORT_LABELS" in controls
             and "components.segment(" not in controls and "searchSelect(91300" not in renderer,
-        "filtered content totals": "{d} titles · {d} other releases" in renderer and "galleryGroupVisible(group)" in renderer,
+        "filtered content totals": "{d} title{s} · {d} other release{s}" in renderer and "galleryGroupVisible(group)" in renderer,
         "visible artwork only": "card.cover.stack.data().visible()" in renderer and "components.galleryCoverArt(" in renderer,
         "keyboard details action retained": 'actionButton(@src(), "Details"' in renderer and 'media_card.iconAction(@src(), icons.tvg.lucide.info, "Details"' in renderer,
         "shared content grouping": "search_content.projectInto(" in renderer and "galleryGroupVisible(" in renderer,
         "search preserves the selected browse scope": "browser.searchCurrentBrowse(text)" not in omnibox and "search_mod.submitScopedQuery(text)" in omnibox,
-        "snapshot-owned action": "view_cache.rows.?[action.idx]" in renderer and "resolver.playResolvedItem(item)" in renderer,
+        "snapshot-owned action": "view_cache.rows.?[action.idx]" in renderer and "resolver.openSearchItem(item)" in renderer
+            and "resolver.withSource(item, action.source)" in renderer and "resolver.playResolvedItem(&picked)" in renderer,
         "safe torrent queue": "torrent_risk_pure.zig" in renderer and "risk.risk == .block" in renderer and "addToQueue(" in renderer,
         "stable result widget identities": "resolver.actionKey(item)" in row and ".id_extra = row_key" in row,
         "progress cancellation and retry": '@import("resolver.zig").cancel()' in controls and '"Retry search"' in sources

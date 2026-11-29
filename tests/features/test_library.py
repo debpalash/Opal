@@ -180,7 +180,7 @@ def test_watching_remove():
 @test("Home continue cards can be pinned or hidden safely", "Library")
 def watch_items_are_removable():
     """Home uses one cross-media Continue rail. Pinning only changes its order;
-    hiding only removes a card from Home and can be reversed from the header.
+    hiding only removes a card from Home and can be reversed in Settings.
     Neither action deletes progress from the source or unified library row."""
     home = _src("src/ui/home.zig")
     store = _src("src/services/library_store.zig")
@@ -202,7 +202,8 @@ def watch_items_are_removable():
             and '"continue_private"' in _src("src/core/config.zig")
             and "&state.app.continue_private" in _src("src/ui/settings.zig"),
         "rail sized to its cards": "const rail_h = poster_h + card_chrome" in home,
-        "hidden cards restorable": "restoreHiddenContinue()" in home and "Restore removed Continue" in home,
+        "hidden cards restorable": "restoreHiddenContinue()" in home and "Restore hidden items" in home
+            and "restoreHiddenContinue()" in _src("src/ui/settings/general.zig"),
         "no progress deletion": "DELETE FROM library_items" not in store,
     }
     missing = [k for k, v in checks.items() if not v]

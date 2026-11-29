@@ -140,6 +140,11 @@ pub fn renderGeneralTab() void {
         const private_before = state.app.continue_private;
         components.toggleRow(@src(), "Blur Continue until hover", "Hide covers and titles on Home for shared screens", &state.app.continue_private);
         if (private_before != state.app.continue_private) state.markConfigDirty();
+        const library = @import("../../services/library_store.zig");
+        if (library.hiddenContinueCount() > 0 and components.actionButton(@src(), "Restore hidden Continue items", .secondary, 0)) {
+            library.restoreHiddenContinue();
+            dvui.refresh(null, @src(), null);
+        }
     }
 
     // Personalized suggestions (local-only) — gates the taste engine

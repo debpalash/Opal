@@ -117,7 +117,7 @@ Or grab a package from [Releases](https://github.com/debpalash/Opal/releases/lat
 
 </details>
 
-**First launch:** browse **Movies & TV** right away, or add sources in **Settings → General → Install source plugins**.
+**First launch:** choose **Open a file** or **Browse movies & TV**. On desktop, open a film to check availability or connect a source. Opal checks that film again after setup.
 
 ## Control it from anywhere
 

@@ -29,7 +29,7 @@ pub const WatchEntry = struct {
 /// v1 (implicit, user_version 0): name/percent/link — percent keyed by title.
 /// v2: + position_secs, duration_secs, file_key (absolute filesystem path for
 /// local files; '' for streams/torrents, which keep the legacy name key).
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Upgrade an existing DB in place. Versioned via PRAGMA user_version; the
 /// ALTERs are additionally idempotent (db.exec swallows duplicate-column
@@ -42,6 +42,10 @@ pub fn migrateSchema() void {
         if (db.step(stmt) == db.c.SQLITE_ROW) version = db.columnInt64(stmt, 0);
     }
     if (version >= SCHEMA_VERSION) return;
+    if (version == 4) {
+        if (backfillLocalContinue()) db.exec("PRAGMA user_version = 5");
+        return;
+    }
 
     db.exec("ALTER TABLE watch_history ADD COLUMN position_secs REAL DEFAULT 0");
     db.exec("ALTER TABLE watch_history ADD COLUMN duration_secs REAL DEFAULT 0");
@@ -71,7 +75,40 @@ pub fn migrateSchema() void {
         // URLs. The stable item id is sufficient to reconstruct both at use.
         db.exec("UPDATE library_items SET poster='', deep_link=item_id WHERE kind='audiobook'");
     }
-    db.exec("PRAGMA user_version = 4");
+    if (backfillLocalContinue()) db.exec("PRAGMA user_version = 5");
+}
+
+/// Older desktop players wrote positions without the corresponding Home card.
+/// Restore only missing cards, preserving dismissals, artwork and recency.
+fn backfillLocalContinue() bool {
+    const rows = db.prepare(
+        "SELECT w.file_key,w.name,w.position_secs,w.duration_secs,w.percent,w.updated_at FROM watch_history w " ++
+            "WHERE w.file_key<>'' AND w.position_secs>0 AND w.duration_secs>0 AND w.percent<95 " ++
+            "AND NOT EXISTS(SELECT 1 FROM library_items l WHERE l.kind='watch' AND l.item_id=w.file_key) " ++
+            "ORDER BY w.updated_at DESC,w.rowid DESC",
+    ) orelse return false;
+    defer db.finalize(rows);
+    const insert = db.prepare("INSERT OR IGNORE INTO library_items(kind,item_id,title,deep_link,resume_secs,duration_secs,percent,updated_at,next_label) VALUES('watch',?1,?2,?1,?3,?4,?5,?6,?7)") orelse return false;
+    defer db.finalize(insert);
+    const release = @import("../services/release_name_pure.zig");
+    while (true) {
+        const result = db.step(rows);
+        if (result == db.c.SQLITE_DONE) return true;
+        if (result != db.c.SQLITE_ROW) return false;
+        const path = db.columnText(rows, 0) orelse continue;
+        const name = db.columnText(rows, 1) orelse path;
+        const parsed = release.parseBest(name, path);
+        var label: [24]u8 = undefined;
+        db.bindText(insert, 1, path);
+        db.bindText(insert, 2, release.displayTitle(&parsed, std.fs.path.basename(path)));
+        db.bindDouble(insert, 3, db.columnDouble(rows, 2));
+        db.bindDouble(insert, 4, db.columnDouble(rows, 3));
+        db.bindDouble(insert, 5, db.columnDouble(rows, 4));
+        db.bindInt64(insert, 6, db.columnInt64(rows, 5));
+        db.bindText(insert, 7, release.episodeLabel(&parsed, &label));
+        if (db.step(insert) != db.c.SQLITE_DONE) return false;
+        db.reset(insert);
+    }
 }
 
 /// One-time v3 privacy migration. It preserves resume percentages/seconds but
@@ -375,6 +412,10 @@ pub fn savePositionFull(name: []const u8, percent: f64, position_secs: f64, dura
     // identity so the same title reconciles across sessions; `link` resumes it.
     // The card shows a clean title + episode label parsed from the release
     // name; artwork arrives later from the background lookup (library_art).
+    mirrorLocalProgress(file_key, safe_name, position_secs, duration_secs, safe_link);
+}
+
+pub fn mirrorLocalProgress(file_key: []const u8, safe_name: []const u8, position_secs: f64, duration_secs: f64, safe_link: []const u8) void {
     if (file_key.len == 0) return;
     const release = @import("../services/release_name_pure.zig");
     const parsed = release.parseBest(safe_name, file_key);

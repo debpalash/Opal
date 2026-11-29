@@ -1393,7 +1393,7 @@ fn handleApi(stream: std.Io.net.Stream, api_path: []const u8, query: []const u8,
         return;
     }
     if (std.mem.eql(u8, api_path, "/setup/sources")) {
-        const n = @import("plugin_repo.zig").installStarterPack();
+        const n = @import("plugin_repo.zig").installStarterPack().installed;
         var jb: [48]u8 = undefined;
         sendJson(stream, std.fmt.bufPrint(&jb, "{{\"installed\":{d}}}", .{n}) catch "{\"installed\":0}");
         return;
