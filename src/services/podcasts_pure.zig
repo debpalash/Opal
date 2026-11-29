@@ -16,8 +16,7 @@ const std = @import("std");
 /// The original Sixgun media host is gone. The public collection at
 /// archive.org/details/linuxoutlaws retains the original numbered MP3 filenames.
 pub fn archivedRecording(enclosure: []const u8, buf: []u8) ?[]const u8 {
-    const host_path = if (std.mem.cutPrefix(u8, enclosure, "http://")) |rest| rest else
-        std.mem.cutPrefix(u8, enclosure, "https://") orelse return null;
+    const host_path = if (std.mem.cutPrefix(u8, enclosure, "http://")) |rest| rest else std.mem.cutPrefix(u8, enclosure, "https://") orelse return null;
     const filename = std.mem.cutPrefix(u8, host_path, "content.sixgun.org/") orelse return null;
     const suffix = std.mem.cutPrefix(u8, filename, "linuxoutlaws") orelse return null;
     if (suffix.len != 7 or !std.mem.eql(u8, suffix[3..], ".mp3")) return null;
@@ -32,8 +31,7 @@ pub fn archivedRecording(enclosure: []const u8, buf: []u8) ?[]const u8 {
 
 test "retired Linux Outlaws enclosures use the archived recording for the exact episode" {
     var buf: [160]u8 = undefined;
-    try std.testing.expectEqualStrings("https://archive.org/download/linuxoutlaws/linuxoutlaws370.mp3",
-        archivedRecording("http://content.sixgun.org/linuxoutlaws370.mp3", &buf).?);
+    try std.testing.expectEqualStrings("https://archive.org/download/linuxoutlaws/linuxoutlaws370.mp3", archivedRecording("http://content.sixgun.org/linuxoutlaws370.mp3", &buf).?);
     for ([_][]const u8{
         "https://content.sixgun.org/linuxoutlaws368.mp3", // missing from the archive
         "https://content.sixgun.org/linuxoutlaws370a.mp3", // a different recording
@@ -60,6 +58,7 @@ pub const Podcast = struct {
 pub const max_enclosure_url = 8192;
 
 pub const Episode = struct {
+    fingerprint: [32]u8 = @splat(0),
     title: [200]u8 = std.mem.zeroes([200]u8),
     title_len: usize = 0,
     audio_url: [max_enclosure_url]u8 = @splat(0),
@@ -407,7 +406,18 @@ pub const EpisodePage = struct { count: usize, total: usize };
 /// A bounded window over all playable enclosures in the feed. The cursor counts
 /// usable episodes, so missing enclosures do not create gaps or repeated pages.
 pub fn parseRssEpisodePage(xml: []const u8, out: []Episode, offset: usize) EpisodePage {
-    if (std.mem.indexOf(u8, xml, "<feed") != null and std.mem.indexOf(u8, xml, "<yt:videoId>") != null) return parseYouTubeEpisodePage(xml, out, offset);
+    return scanEpisodes(xml, out, offset, null);
+}
+
+/// Signed enclosure URLs can rotate on each request. Resolve one unique
+/// episode in the whole feed, including episodes beyond the first UI page.
+pub fn findEpisode(xml: []const u8, fingerprint: [32]u8) ?Episode {
+    var found: [1]Episode = undefined;
+    return if (scanEpisodes(xml, &found, 0, fingerprint).total == 1) found[0] else null;
+}
+
+fn scanEpisodes(xml: []const u8, out: []Episode, offset: usize, wanted: ?[32]u8) EpisodePage {
+    if (std.mem.indexOf(u8, xml, "<feed") != null and std.mem.indexOf(u8, xml, "<yt:videoId>") != null) return if (wanted == null) parseYouTubeEpisodePage(xml, out, offset) else .{ .count = 0, .total = 0 };
     var count: usize = 0;
     var total: usize = 0;
     var pos: usize = 0;
@@ -450,6 +460,27 @@ pub fn parseRssEpisodePage(xml: []const u8, out: []Episode, offset: usize) Episo
             e.duration_len = xmlText(&e.duration, d);
         if (xmlTag(block, "<description>", "</description>") orelse xmlTag(block, "<itunes:summary>", "</itunes:summary>")) |description|
             e.summary_len = plainXmlText(&e.summary, description);
+        // Prefer the publisher's GUID (with or without isPermaLink).
+        // Hash the entire raw fields so truncation of display text cannot
+        // merge separate episodes. Never retain a GUID that embeds a URL.
+        const guid = xmlTag(block, "<guid>", "</guid>") orelse blk: {
+            const start = std.mem.indexOf(u8, block, "<guid ") orelse break :blk "";
+            const end = std.mem.indexOfScalarPos(u8, block, start, '>') orelse break :blk "";
+            break :blk xmlTag(block[end..], ">", "</guid>") orelse "";
+        };
+        var hash = std.crypto.hash.sha2.Sha256.init(.{});
+        if (guid.len > 0) {
+            hash.update("guid:");
+            hash.update(guid);
+        } else {
+            hash.update("title:");
+            hash.update(xmlTag(block, "<title>", "</title>") orelse "");
+            hash.update("\x00");
+            hash.update(xmlTag(block, "<pubDate>", "</pubDate>") orelse "");
+        }
+        const digest = hash.finalResult();
+        e.fingerprint = std.fmt.bytesToHex(digest[0..16].*, .lower);
+        if (wanted) |key| if (!std.mem.eql(u8, &key, &e.fingerprint)) continue;
         if (total >= offset and count < out.len) {
             out[count] = episode;
             count += 1;
@@ -643,6 +674,70 @@ test "parseRssEpisodes regression: item without enclosure is skipped, malformed 
 // show/episode/artwork so `library_items` holds a real podcast row instead of an
 // anonymous playback entry, and reopening it restores the now-playing card.
 
+/// RSS commonly publishes an RFC date and duration as raw seconds.
+pub fn displayDate(raw: []const u8) []const u8 {
+    const date = std.mem.trim(u8, raw, " \t\r\n");
+    if (date.len >= 10 and date[4] == '-' and date[7] == '-') {
+        for (date[0..10], 0..) |c, i| {
+            if (i != 4 and i != 7 and !std.ascii.isDigit(c)) break;
+        } else return date[0..10];
+    }
+    const start = if (std.mem.indexOf(u8, date, ", ")) |i| i + 2 else 0;
+    const rest = date[start..];
+    var fields = std.mem.tokenizeScalar(u8, rest, ' ');
+    const day = fields.next() orelse return date;
+    const month = fields.next() orelse return date;
+    const year = fields.next() orelse return date;
+    if (day.len <= 2 and month.len == 3 and year.len == 4 and std.ascii.isDigit(year[0]))
+        return rest[0..fields.index];
+    return date;
+}
+
+pub fn displayDuration(raw: []const u8, out: []u8) []const u8 {
+    var fields = std.mem.splitScalar(u8, std.mem.trim(u8, raw, " \t\r\n"), ':');
+    var total: u32 = 0;
+    var count: usize = 0;
+    while (fields.next()) |part| {
+        if (count >= 3 or part.len == 0 or part.len > 7) return "";
+        for (part) |c| if (!std.ascii.isDigit(c)) return "";
+        const n = std.fmt.parseInt(u32, part, 10) catch return "";
+        if (count > 0 and n >= 60) return "";
+        total = std.math.mul(u32, total, 60) catch return "";
+        total = std.math.add(u32, total, n) catch return "";
+        count += 1;
+    }
+    if (total == 0) return "";
+    if (total < 60) return std.fmt.bufPrint(out, "{d} sec", .{total}) catch "";
+    if (total < 3600) return std.fmt.bufPrint(out, "{d} min", .{total / 60}) catch "";
+    const minutes = total / 60 % 60;
+    if (minutes == 0) return std.fmt.bufPrint(out, "{d} hr", .{total / 3600}) catch "";
+    return std.fmt.bufPrint(out, "{d} hr {d} min", .{ total / 3600, minutes }) catch "";
+}
+
+pub const feed_route_prefix = "opal://podcast/";
+pub const max_feed_route = feed_route_prefix.len + 32 + 1 + 300;
+pub const FeedRoute = struct { fingerprint: [32]u8, feed: []const u8 };
+
+/// Only public feed URLs may cross the history / export boundary.
+pub fn publicUrl(url: []const u8) bool {
+    if (!isFeedUrl(url) or std.mem.indexOfAny(u8, url, "?#|") != null) return false;
+    const uri = std.Uri.parse(url) catch return false;
+    return uri.user == null and uri.password == null;
+}
+
+pub fn feedRoute(out: []u8, feed: []const u8, fingerprint: [32]u8) []const u8 {
+    if (feed.len > 300 or !publicUrl(feed)) return "";
+    return std.fmt.bufPrint(out, "{s}{s}/{s}", .{ feed_route_prefix, fingerprint, feed }) catch "";
+}
+
+pub fn parseFeedRoute(route: []const u8) ?FeedRoute {
+    if (!std.mem.startsWith(u8, route, feed_route_prefix) or route.len > max_feed_route) return null;
+    const rest = route[feed_route_prefix.len..];
+    if (rest.len <= 33 or rest[32] != '/' or !publicUrl(rest[33..])) return null;
+    for (rest[0..32]) |c| if (!std.ascii.isHex(c)) return null;
+    return .{ .fingerprint = rest[0..32].*, .feed = rest[33..] };
+}
+
 /// The fields a home "Continue" row needs to reopen a podcast episode.
 pub const PodcastLink = struct {
     url: []const u8, // audio enclosure URL — also the resume key mpv uses
@@ -667,7 +762,7 @@ pub fn parseDeepLink(link: []const u8) ?PodcastLink {
     var rest = link[prefix.len..];
     const i = std.mem.indexOfScalar(u8, rest, '|') orelse return null;
     const url = rest[0..i];
-    if (url.len > max_enclosure_url or !isFeedUrl(url)) return null;
+    if (url.len > max_enclosure_url or (!isFeedUrl(url) and parseFeedRoute(url) == null)) return null;
     rest = rest[i + 1 ..];
     const j = std.mem.indexOfScalar(u8, rest, '|') orelse return null;
     const artwork = rest[0..j];
@@ -1044,13 +1139,11 @@ test "episode URLs preserve the full player limit and reject malformed or oversi
     const padding = try std.testing.allocator.alloc(u8, max_enclosure_url - start.len - 1);
     defer std.testing.allocator.free(padding);
     @memset(padding, 'x');
-    const feed = try std.fmt.allocPrint(std.testing.allocator,
-        "<rss><channel><item><title>Full</title><enclosure url='{s}{s}&amp;'/></item>" ++
+    const feed = try std.fmt.allocPrint(std.testing.allocator, "<rss><channel><item><title>Full</title><enclosure url='{s}{s}&amp;'/></item>" ++
         "<item><title>Oversize</title><enclosure url='{s}{s}xy'/></item>" ++
         "<item><title>Bad host</title><enclosure url='https://'/></item>" ++
         "<item><title>NUL</title><enclosure url='https://cdn.test/a&#0;.mp3'/></item>" ++
-        "<item><enclosure url='http://cdn.test/missing-title.mp3'/></item></channel></rss>",
-        .{ start, padding, start, padding });
+        "<item><enclosure url='http://cdn.test/missing-title.mp3'/></item></channel></rss>", .{ start, padding, start, padding });
     defer std.testing.allocator.free(feed);
     var episodes: [2]Episode = undefined;
     const page = parseRssEpisodePage(feed, &episodes, 0);
@@ -1189,4 +1282,35 @@ test "YouTube podcast Atom feed exposes real video identities and pages" {
     try std.testing.expectEqual(@as(usize, 1), page.total);
     try std.testing.expectEqualStrings("https://www.youtube.com/watch?v=abcdefghijk", rows[0].audio_url[0..rows[0].audio_url_len]);
     try std.testing.expectEqual(@as(usize, 0), parseRssEpisodePage(xml, &rows, 1).count);
+}
+
+test "a rotating enclosure resolves only one matching episode, independent of order" {
+    const first = "<item><guid isPermaLink='false'>ep1</guid><title>Original</title><enclosure url='https://a.test/old?sig=old'/></item>";
+    const refreshed = "<item><guid>ep1</guid><title>Renamed</title><enclosure url='https://b.test/new?sig=new'/></item>";
+    const other = "<item><title>Original</title><enclosure url='https://a.test/other'/></item>";
+    var episodes: [1]Episode = undefined;
+    try std.testing.expectEqual(@as(usize, 1), parseRssEpisodes(first, &episodes));
+    const key = episodes[0].fingerprint;
+    const found = findEpisode(other ++ refreshed, key).?;
+    try std.testing.expectEqualStrings("https://b.test/new?sig=new", found.audio_url[0..found.audio_url_len]);
+    try std.testing.expect(findEpisode(refreshed ++ refreshed, key) == null);
+    try std.testing.expect(findEpisode(other, key) == null);
+    var buf: [max_feed_route]u8 = undefined;
+    const route = feedRoute(&buf, "https://pod.test/show", key);
+    try std.testing.expectEqualStrings("https://pod.test/show", parseFeedRoute(route).?.feed);
+    try std.testing.expectEqualStrings(&key, &parseFeedRoute(route).?.fingerprint);
+    for ([_][]const u8{ "https://user@pod.test/feed", "https://pod.test/?auth=private", "https://pod.test/#private", "https://pod.test/a|b" }) |feed| {
+        try std.testing.expectEqualStrings("", feedRoute(&buf, feed, key));
+    }
+}
+
+test "episode metadata uses readable dates and durations" {
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("12 Mar 2025", displayDate("Wed, 12 Mar 2025 10:02:00 GMT"));
+    try std.testing.expectEqualStrings("2025-03-12", displayDate("2025-03-12T14:00:00Z"));
+    try std.testing.expectEqualStrings("32 min", displayDuration("1923", &buf));
+    try std.testing.expectEqualStrings("1 hr 2 min", displayDuration("01:02:09", &buf));
+    try std.testing.expectEqualStrings("21 sec", displayDuration("00:21", &buf));
+    for ([_][]const u8{ "", "1:99", "NaN", "0", "9223372036854775807", "9999999:50:50" }) |invalid|
+        try std.testing.expectEqualStrings("", displayDuration(invalid, &buf));
 }

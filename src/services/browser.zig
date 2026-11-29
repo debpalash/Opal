@@ -3161,6 +3161,8 @@ pub fn loadContent(url: []const u8) void {
 /// launch Resume prompt are *known playback*, so this forces the player: magnets
 /// go through the torrent engine, comics to the reader, everything else into mpv.
 pub fn resumePlayback(url: []const u8) void {
+    if (std.mem.startsWith(u8, url, @import("podcasts_pure.zig").feed_route_prefix))
+        return @import("podcasts.zig").resumeFeedRoute(url);
     if (std.mem.startsWith(u8, url, "opal://music/")) {
         _ = @import("music_subsonic.zig").playUniversalRoute(url, "Music", "");
         return;

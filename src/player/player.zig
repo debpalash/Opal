@@ -254,6 +254,10 @@ var position_save_stamps: [16]position_save_pure.Stamp = @as([16]position_save_p
 var position_save_stamp_cursor: usize = 0;
 var playback_load_sequence = std.atomic.Value(u64).init(0);
 
+pub fn playbackSequence() u64 {
+    return playback_load_sequence.load(.acquire);
+}
+
 fn samePositionIdentity(a: PositionSnapshot, b: PositionSnapshot) bool {
     return a.identity_len == b.identity_len and
         std.mem.eql(u8, a.identity[0..a.identity_len], b.identity[0..b.identity_len]);
