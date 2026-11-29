@@ -90,7 +90,7 @@
         "workstation": {
           "status": "fixture-only",
           "evidence": [
-            {"test": "tests/features/test_database.py::Exact resume: schema v4 + path and catalog identity", "suite": "ci"},
+            {"test": "tests/features/test_database.py::Exact resume: schema v5 + path and catalog identity", "suite": "ci"},
             {"test": "src/services/tv_merge.zig::merge: a failing pair rolls back whole", "suite": "ci"}
           ],
           "note": "Shipped schema SQL runs on a synthetic legacy DB in sqlite; the binary never upgrades a real old profile in a test, and the zigzag-to-opal path migration is untested."

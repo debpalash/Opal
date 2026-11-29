@@ -432,7 +432,16 @@ pub fn renderTabContent(tab: state.DrawerTab) void {
         iptv.record_channel = @import("recordings_ui.zig").openFor;
     }
     switch (tab) {
-        .Search => search.renderSearchContent(),
+        .Search => {
+            const connections = @import("connections.zig");
+            switch (search.renderSearchContent(connections.hasContentLibrary)) {
+                .results => connections.closeInlineEditor(),
+                .connect_library => if (@import("../services/profiles.zig").runningIsKid()) {
+                    connections.closeInlineEditor();
+                    components.emptyState(icons.tvg.lucide.library, "No libraries connected", "Search for a title, or ask a grown-up to connect a library.");
+                } else connections.renderInline(),
+            }
+        },
         .Downloads => transfers.renderTransfersContent(renderAboveTransfers),
         .TMDB => tmdb.renderTmdbContent(),
         .YouTube => youtube.renderContent(),

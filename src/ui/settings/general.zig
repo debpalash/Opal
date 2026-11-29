@@ -143,7 +143,7 @@ pub fn renderGeneralTab() void {
         const library = @import("../../services/library_store.zig");
         if (library.hiddenContinueCount() > 0 and components.actionButton(@src(), "Restore hidden Continue items", .secondary, 0)) {
             library.restoreHiddenContinue();
-            dvui.refresh(null, @src(), null);
+            state.wakeUi();
         }
     }
 

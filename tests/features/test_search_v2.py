@@ -77,7 +77,7 @@ def test_search_video_artwork_projection():
 def test_search_v2_native_view():
     search = _src("src/services/search.zig")
     shell = _src("src/ui/shell.zig")
-    header = _between(search, "pub fn renderSearchContent()", "pub fn renderShellSearchControls(")
+    header = _between(search, "pub fn renderSearchContent(", "pub fn renderShellSearchControls(")
     controls = _between(search, "pub fn renderShellSearchControls(", "fn searchButton(")
     omnibox = _between(shell, "fn omnibox(", "fn openOmniboxTarget(")
     top = _between(shell, "fn renderTopNav(", "fn renderPlayerTopNav()")

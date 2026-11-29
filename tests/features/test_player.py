@@ -205,8 +205,8 @@ def test_watch_commit_smart_play_onboarding():
     #    the player's time-pos stream after ~2min (tvWatchCommitDue, pure).
     # 2) Episode play auto-plays the top-ranked CONFIDENT source (pickBest,
     #    pure) and falls back to the Search picker otherwise.
-    # 3) First-run wizard: starter source pack + TMDB key + AI note; onboarded
-    #    flag persisted; pre-wizard installs grandfathered.
+    # 3) First launch offers file playback and movie browsing. Source setup is
+    #    available on the title. Existing profiles retain their onboarding flag.
     tm = _src("src/services/tmdb.zig")
     resolver = _src("src/services/resolver.zig")
     pl = _src("src/player/player.zig")
@@ -245,7 +245,8 @@ def test_watch_commit_smart_play_onboarding():
         ),
         "chat play does not mutate live search": "resolver.playResolvedItem(&item)" in ai_chat
             and "resolver.results[0]" not in _between(ai_chat, "pub fn playChatResult", "\nfn "),
-        "wizard": "installStarterPack" in ob and "onboarded" in ob,
+        "welcome actions": "triggerFileOpen()" in ob and "router.navigate(.browse)" in ob and "onboarded" in ob,
+        "source setup on the title": "plugins.installStarterPack()" in _src("src/ui/title_details.zig"),
         "starter pack": "pub fn installStarterPack" in pr and "torrentio" in pr,
         "persist + grandfather": '"onboarded"' in cfg and "anyInstalled" in cfg,
         "wizard rendered": "onboarding.zig" in mn,
@@ -1028,7 +1029,7 @@ def test_torrent_malware_gate():
         "magnet dn checked for every source": "assessMagnet(magnet_link)" in section_of(search, "fn addMagnetToEngine(", "\n}\n"),
         "addon rows filtered": "if (rowIsMalware(value, description)) return null;" in rows and '"filename"' in section_of(rows, "fn rowIsMalware(", "\n}\n"),
         "untrusted mpv options": all(k in load for k in ('"ytdl"', '"load-unsafe-playlists"', '"access-references"')) and ".untrusted = untrustedContent(request.origin)" in load,
-        "mpv sink applies them": "if (options.untrusted) for (playback_load.untrusted_file_options)" in player,
+        "mpv sink applies them": "if (options.untrusted or options.direct_episode) for (playback_load.untrusted_file_options)" in player,
         "regression named for the report": "MeGusta.exe" in risk and "MeGusta.exe" in media and "MeGusta.exe" in rows,
     }
     bad = [k for k, v in checks.items() if not v]

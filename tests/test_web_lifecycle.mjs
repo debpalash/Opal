@@ -504,6 +504,29 @@ test('fatal playback status exposes one retry through the typed action route', a
   assert.equal(f.$('np-error').hidden, true);
 });
 
+test('a missing podcast offers an archive only when one is available', async () => {
+  const f = fixture('now-playing.js');
+  f.run(`$('i-pp').firstElementChild = new Element();
+    globalThis.openPage = page => rendered.push(page);
+    globalThis.episode = {active:true, podcast:true, title:'Episode', error:'HTTP 404', retryable:false};
+    applyStatus(episode)`);
+  assert.equal(f.$('np-retry').hidden, true);
+  assert.equal(f.$('np-alternate').hidden, true);
+  assert.equal(f.$('np-source-fallback-setting').hidden, true);
+  assert.equal(f.$('np-back-episodes').hidden, false);
+  f.$('np-back-episodes').onclick();
+  assert.deepEqual(f.rendered, ['podcasts']);
+
+  f.run("applyStatus({...episode, alternate_label:'Play archived recording'})");
+  const alternate = f.$('np-alternate');
+  assert.equal(alternate.hidden, false);
+  assert.equal(alternate.textContent, 'Play archived recording');
+  const pending = alternate.onclick({currentTarget:alternate});
+  f.take('/player/action?action=try_alternate').resolve({ok:true});
+  await pending;
+  assert.equal(alternate.disabled, false);
+});
+
 test('fallback polling has at most one in-flight request', async () => {
   const f = statusFixture();
   f.run('startStatus()'); f.sources[0].onerror();

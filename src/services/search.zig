@@ -1168,7 +1168,7 @@ pub fn invalidateConnectedFeed() void {
     connected_feed_started = false;
 }
 
-pub fn renderSearchContent() void {
+pub fn renderSearchContent(comptime hasContentLibrary: fn () bool) enum { results, connect_library } {
     state.app.universal_search = true; // compatibility with saved sessions/API
     if (!state.app.page_shell_enabled) {
         var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
@@ -1219,9 +1219,8 @@ pub fn renderSearchContent() void {
         renderShellSearchControls(false);
     }
     refreshSearchView();
-    const connections = @import("../ui/connections.zig");
     const browsing_libraries = view_cache.query_len == 0 and currentScope() == .all;
-    const needs_library = browsing_libraries and !connections.hasContentLibrary();
+    const needs_library = browsing_libraries and !hasContentLibrary();
     if (browsing_libraries and !needs_library) {
         if (!connected_feed_started) {
             connected_feed_started = true;
@@ -1233,14 +1232,10 @@ pub fn renderSearchContent() void {
     renderActiveSearchFilters();
     if (needs_library) {
         @import("search_preview.zig").stop();
-        if (@import("profiles.zig").runningIsKid()) {
-            connections.closeInlineEditor();
-            components.emptyState(icons.tvg.lucide.library, "No libraries connected", "Search for a title, or ask a grown-up to connect a library.");
-        } else connections.renderInline();
-        return;
+        return .connect_library;
     }
-    connections.closeInlineEditor();
     renderUniversalResults();
+    return .results;
 }
 
 /// Search contributes controls to the existing single shell row, never a second

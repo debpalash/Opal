@@ -79,7 +79,7 @@ function applyStatus(d){
   setStatusText('np-alternate', d.alternate_label || 'Try alternate source');
   if ($('np-source-fallback')) {
     $('np-source-fallback').checked = d.source_fallback !== false;
-    $('np-source-fallback').parentElement.hidden = !active || !!error || !d.alternate_label;
+    $('np-source-fallback-setting').hidden = !active || !!error || !d.alternate_label;
   }
 
   const meta = [];
