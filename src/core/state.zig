@@ -368,6 +368,7 @@ pub const AppState = struct {
     // responsiveness remains automatic. Picking another scale makes it a
     // persistent manual override.
     ui_scale_auto: bool = true,
+    channel_previews: bool = true,
     reduce_motion: bool = false,
     // Set true once config.load() has run, so the first frame can safely
     // decide whether to apply the auto device scale (config load is async on
