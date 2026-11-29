@@ -383,13 +383,14 @@ def test_catalog_cards_media_card_c():
     radio_card = _between(radio, "fn renderCard(", "fn renderResults(")
     search_card = _between(search, "fn renderGalleryCard(", "fn renderGalleryHero(")
     checks = {
-        "iptv square media card": "media_card.begin(@src(), .{ .id = i, .width = card_w, .aspect = .square, .footer = CARD_FOOTER })" in iptv_card,
-        "iptv logo through media_card.art": "media_card.art(slot.tex," in iptv,
-        "iptv cover + title play": "if (open_cover or open_title) playChannel(i)" in iptv_card,
+        "iptv widescreen media card": "media_card.begin(@src(), .{ .id = i, .width = card_w, .aspect = .wide, .footer = CARD_FOOTER })" in iptv_card,
+        "iptv logo through media_card.art": "media_card.art(if (matches) slot.tex else null," in iptv and "else renderLogo(i, ch)" in iptv_card,
+        "iptv visible preview on shared cover": "dvui.clipGet().intersect(cover)" in iptv_card and "preview.visible(ch, substantial)" in iptv_card and "media_card.art(texture," in iptv_card,
+        "iptv cover + title play": "if (open_cover or open_title) playRecord(snapshot)" in iptv_card,
         "iptv favourite star kept": "media_card.iconAction(@src(), icons.tvg.lucide.star" in iptv_card and "iptv_store.toggleFavorite(ch)" in iptv_card,
-        "iptv health dot kept": "renderHealthDot(i, url)" in iptv_card and "maybeProbe(url)" in iptv,
-        "iptv pitch from media_card": "media_card.rowPitch(card_w, .square, CARD_FOOTER)" in iptv and "CARD_FOOTER_H" not in iptv,
-        "iptv skeleton matches card": "media_card.skeletonGrid(@src(), 58000, cols, card_w, .square, CARD_FOOTER, 3)" in iptv,
+        "iptv health dot kept": "renderHealthDot(i, health)" in iptv_card and "maybeProbe(url)" in iptv,
+        "iptv pitch from media_card": "media_card.rowPitch(card_w, .wide, CARD_FOOTER)" in iptv and "CARD_FOOTER_H" not in iptv,
+        "iptv skeleton matches card": "media_card.skeletonGrid(@src(), 58000, cols, card_w, .wide, CARD_FOOTER, 3)" in iptv,
         "radio square media card": "media_card.begin(@src(), .{ .id = i, .width = card_w, .aspect = .square, .footer = CARD_FOOTER })" in radio_card,
         "radio logo through media_card.art": "media_card.art(visible_texture," in radio,
         "radio health dot kept": "renderHealthDot(i, s)" in radio_card and "link_health.probe(RADIO_KIND" in radio,

@@ -30,7 +30,6 @@ const icons = @import("icons");
 const state = @import("../core/state.zig");
 const theme = @import("../ui/theme.zig");
 const components = @import("../ui/components.zig");
-const preview = @import("iptv_preview.zig");
 const media_card = @import("../ui/media_card.zig");
 const logs = @import("../core/logs.zig");
 const pure = @import("iptv_pure.zig");
@@ -922,7 +921,7 @@ fn sortLessThan(mode: pure.SortMode, a: pure.IptvChannel, b: pure.IptvChannel) b
 // UI (Drawer / Browse › Live TV)
 // ══════════════════════════════════════════════════════════
 
-pub fn renderContent() void {
+pub fn renderContent(comptime preview: type) void {
     var pageroot = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
     defer pageroot.deinit();
 
@@ -952,7 +951,7 @@ pub fn renderContent() void {
     // Record panel + recordings list (scheduling lives in services/recorder.zig).
     if (recordings_view) |render_recordings| render_recordings();
 
-    renderResults();
+    renderResults(preview);
 }
 
 /// A theme-matched dropdown. dvui.dropdown's popup renders on a WHITE default
@@ -1236,7 +1235,7 @@ fn renderHealthDot(i: usize, st: pure.Health) void {
 }
 
 /// Clickable channel preview or fallback logo, with health and favourite controls.
-fn renderCard(i: usize, card_w: f32) void {
+fn renderCard(comptime preview: type, i: usize, card_w: f32) void {
     parse_mutex.lock();
     const snapshot = state.app.iptv.results[i];
     parse_mutex.unlock();
@@ -1371,7 +1370,7 @@ pub fn setNativeFixtureForTest(textures: []const dvui.Texture) void {
     }
 }
 
-fn renderResults() void {
+fn renderResults(comptime preview: type) void {
     // Fav/Recent are bounded DB snapshots (result_count IS the whole list); the
     // catalog "All" view is unbounded (total_matches spans the whole directory,
     // results[] is a sliding window). grid_total is the row source for each.
@@ -1471,7 +1470,7 @@ fn renderResults() void {
                 const c = &state.app.iptv.results[slot];
                 if (healthOf(c.url[0..@min(c.url_len, c.url.len)]) == .dead) continue; // hide dead
             }
-            renderCard(slot, card_w);
+            renderCard(preview, slot, card_w);
         }
     }
 

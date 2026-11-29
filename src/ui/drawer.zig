@@ -456,7 +456,7 @@ pub fn renderTabContent(tab: state.DrawerTab) void {
         .Drama => @import("../services/drama.zig").renderContent(),
         .Podcasts => @import("podcasts_ui.zig").renderContent(),
         .Radio => @import("../services/radio.zig").renderContent(),
-        .Iptv => @import("../services/iptv.zig").renderContent(),
+        .Iptv => @import("../services/iptv.zig").renderContent(@import("live_tv_previews.zig")),
         .Music => @import("../services/music_subsonic.zig").renderContent(),
         .Wallpapers => @import("../services/wallpapers.zig").renderContent(),
         .History => renderHistoryContent(),

@@ -7,7 +7,7 @@ const state = @import("../core/state.zig");
 const workers = @import("../core/workers.zig");
 const io = @import("../core/io_global.zig");
 const process = @import("../core/bounded_process.zig");
-const Channel = @import("iptv_pure.zig").IptvChannel;
+const Channel = @import("../services/iptv_pure.zig").IptvChannel;
 
 const width = 160;
 const height = 90;
@@ -78,7 +78,7 @@ pub fn visible(ch: *const Channel, admit: bool) ?dvui.Texture {
     const url = ch.url[0..ch.url_len];
     const ua = ch.user_agent[0..ch.user_agent_len];
     const ref = ch.referrer[0..ch.referrer_len];
-    if (!@import("iptv_playlist_pure.zig").isAllowedStreamUrl(url) or !safeHint(ua) or !safeHint(ref)) return null;
+    if (!@import("../services/iptv_playlist_pure.zig").isAllowedStreamUrl(url) or !safeHint(ua) or !safeHint(ref)) return null;
     var hash = std.hash.Wyhash.init(0);
     for ([_][]const u8{ url, ua, ref }) |part| {
         hash.update(part);
@@ -104,7 +104,7 @@ pub fn visible(ch: *const Channel, admit: bool) ?dvui.Texture {
 fn capture(ch: *const Channel, epoch: u32) process.Failure {
     // zig fmt: off
     const args = [_][]const u8{
-        @import("live_captions_engine.zig").ffmpegPath(), "-nostdin", "-loglevel", "error",
+        @import("../services/live_captions_engine.zig").ffmpegPath(), "-nostdin", "-loglevel", "error",
         "-protocol_whitelist", "http,https,tcp,tls,crypto",
         "-format_whitelist", "hls,mpegts,mov,flv,matroska,webm,mpeg,mpegvideo,aac,mp3",
         "-rw_timeout", "3000000", "-probesize", "262144", "-analyzeduration", "500000",
@@ -266,5 +266,5 @@ test "Native shell offline route pixel capture visible channel preview schedulin
         battery = false;
         cancelled = false;
     }
-    try @import("../ui/native_capture.zig").capture(320, 180, "channel-preview-policy", null, Fixture.draw, null);
+    try @import("native_capture.zig").capture(320, 180, "channel-preview-policy", null, Fixture.draw, null);
 }

@@ -1272,7 +1272,7 @@ fn renderSlashMenu() void {
 }
 
 fn appFrame() !dvui.App.Result {
-    defer @import("services/iptv_preview.zig").endFrame();
+    defer @import("ui/live_tv_previews.zig").endFrame();
     @import("ui/native_browser.zig").beginFrame();
     defer @import("ui/native_browser.zig").endFrame();
     @import("services/wallpaper_desktop.zig").pollNative();
