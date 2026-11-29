@@ -27,7 +27,7 @@ pub const Mode = enum {
 /// Logical owner of a replace load. This prevents a direct file opened after a
 /// playlist/torrent/queue item from inheriting the previous owner's advance
 /// behavior while allowing resolver/recovery commits to retain it.
-pub const Origin = enum(u8) { direct, playlist, queue, torrent };
+pub const Origin = enum(u8) { direct, playlist, queue, torrent, podcast };
 
 pub const browser_user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " ++
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -86,13 +86,23 @@ test "fallback is replace-only and must differ from the primary" {
     try std.testing.expect(!shouldArmFallback("https://a/one", "https://a/two", .append));
 }
 
+/// Common bound for observed media clocks, persisted seeks and integer time labels.
+pub fn validMediaSeconds(seconds: f64) bool {
+    return std.math.isFinite(seconds) and seconds >= 0 and seconds <= 315_576_000;
+}
+
 pub fn saneResumePosition(value: ?f64) ?f64 {
     const position = value orelse return null;
-    if (!std.math.isFinite(position) or position < 1 or position > 315_576_000) return null;
+    if (!validMediaSeconds(position) or position < 1) return null;
     return position;
 }
 
 test "provider resume positions reject invalid and absurd values" {
+    try std.testing.expect(validMediaSeconds(0));
+    for ([_]f64{ std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64), 1e100, -1 }) |invalid| {
+        try std.testing.expect(!validMediaSeconds(invalid));
+        try std.testing.expect(saneResumePosition(invalid) == null);
+    }
     try std.testing.expect(saneResumePosition(null) == null);
     try std.testing.expect(saneResumePosition(std.math.nan(f64)) == null);
     try std.testing.expect(saneResumePosition(-1) == null);
@@ -184,6 +194,7 @@ test "loadfile index argument only on mpv 0.38+ (client API 2.3+)" {
 /// always explicit, including the defaults, so an appended entry cannot later
 /// inherit whatever happens to be configured on the player context.
 pub const FileOptions = struct {
+    direct_episode: bool = false,
     audio_only: bool = false,
     user_agent: []const u8,
     header_fields: []const u8,
@@ -302,6 +313,7 @@ pub fn dispatch(sink: anytype, request: Request) bool {
     const fields = resolvedHeaderFields(request, &joined);
 
     sink.loadFile(request.url, request.mode, .{
+        .direct_episode = request.origin == .podcast and !std.mem.startsWith(u8, request.url, "https://www.youtube.com/watch?"),
         .audio_only = request.audio_only,
         .user_agent = effectiveUserAgent(request),
         .header_fields = fields,

@@ -25,13 +25,17 @@ pub const ContentKind = enum {
 
 pub fn parseKind(value: []const u8) ContentKind {
     inline for (comptime @import("opal-reflect").fields(ContentKind)) |field| {
-        if (std.ascii.eqlIgnoreCase(value, field.name)) return @enumFromInt(field.value);
+        if (std.ascii.eqlIgnoreCase(value, field.name)) return @fromBackingInt(@intCast(field.value));
     }
     return .other;
 }
 
 /// A denormalized cross-vertical library row (fixed buffers per Opal convention).
 pub const LibraryItem = struct {
+    // A local shelf can retrieve an oversized key or link on click without
+    // copying kilobytes of paths into every card on every frame.
+    overflow_rowid: ?i64 = null,
+    overflow_id_hash: u64 = 0,
     kind: [16]u8 = std.mem.zeroes([16]u8),
     kind_len: usize = 0,
     item_id: [128]u8 = std.mem.zeroes([128]u8),

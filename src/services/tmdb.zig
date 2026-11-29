@@ -477,7 +477,6 @@ pub fn renderTmdbContent() void {
     // gallery; a stale-refresh keeps the current results on screen — seamless.
     const show_load_more = state.app.tmdb.view == .Trending or state.app.tmdb.view == .Search;
     renderGallery(list, show_load_more);
-    renderPosterDetails(list);
 }
 
 fn activeList() *std.ArrayListUnmanaged(state.TmdbItem) {
@@ -826,9 +825,15 @@ fn resetEpisodeScroll() void {
 var grid_focus: ?usize = null;
 // An explicit Details action keeps synopses usable on short/touch screens:
 // the poster hover scrim cannot fit long descriptions inside a small card.
-var poster_details_open: bool = false;
-var poster_details_id: i32 = 0;
-var poster_details_tv: bool = false;
+/// Metadata snapshot consumed by the title dialog on the UI thread.
+pub var details_request: ?state.TmdbItem = null;
+
+pub fn requestDetails(item: *const state.TmdbItem) void {
+    if (!@import("profiles_maturity.zig").allowTmdb(item)) return;
+    details_request = item.*;
+    details_request.?.poster_tex = null;
+    details_request.?.poster_pixels = null;
+}
 
 /// True while the toolbar search box has focus — arrows/Enter belong to the
 /// text field then, not the grid (set each frame in renderSearchInline).
@@ -1196,9 +1201,7 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
     media_card.rowText(item.year[0..@min(item.year_len, item.year.len)], card_w - 48, .secondary);
     media_card.spacer();
     if (media_card.iconAction(@src(), icons.tvg.lucide.info, "Details", idx + 11000, false)) {
-        poster_details_id = item.id;
-        poster_details_tv = is_tv;
-        poster_details_open = true;
+        requestDetails(item);
     }
     if (@import("builtin").is_test and idx == 0) first_details_bounds_for_test = media_card.last_action_bounds_for_test;
     const more = media_card.moreMenu(idx + 7000);
@@ -1219,63 +1222,6 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
                 if (dvui.FloatingMenuWidget.currentGet()) |popup| popup.close();
             }
         }
-    }
-}
-
-pub fn renderPosterDetails(items: *std.ArrayListUnmanaged(state.TmdbItem)) void {
-    if (!poster_details_open) return;
-    const item = for (items.items) |*candidate| {
-        const tv = std.mem.eql(u8, candidate.media_type[0..@min(candidate.media_type_len, candidate.media_type.len)], "tv");
-        if (candidate.id == poster_details_id and tv == poster_details_tv) break candidate;
-    } else {
-        poster_details_open = false;
-        return;
-    };
-
-    const size = theme.fitWindowSize(.{ .w = 520, .h = 380 }, .{ .w = 260, .h = 200 });
-    var win = dvui.floatingWindow(@src(), .{ .modal = true, .open_flag = &poster_details_open }, .{
-        .min_size_content = size,
-        .color_fill = .{ .color = theme.colors.bg_surface },
-        .color_border = .{ .color = theme.colors.border_subtle },
-        .corners = theme.dims.rad_md,
-    });
-    defer win.deinit();
-    win.dragAreaSet(dvui.windowHeader("Details", "", &poster_details_open));
-
-    var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = true, .color_fill = .{ .color = theme.colors.bg_surface } });
-    defer scroll.deinit();
-    var body = dvui.box(@src(), .{ .dir = .vertical }, .{
-        .expand = .horizontal,
-        .padding = dvui.Rect.all(12),
-    });
-    defer body.deinit();
-
-    var title_buf: [128]u8 = undefined;
-    _ = dvui.label(@src(), "{s}", .{safeUtf8Buf(item.title[0..@min(item.title_len, item.title.len)], &title_buf)}, .{
-        .expand = .horizontal,
-        .font = dvui.themeGet().font_heading,
-        .color_text = .{ .color = theme.colors.text_primary },
-    });
-    _ = dvui.label(@src(), "{s}  {s}  {d:.1}/10", .{
-        if (poster_details_tv) @as([]const u8, "TV") else "Film",
-        item.year[0..@min(item.year_len, item.year.len)],
-        item.rating,
-    }, .{ .color_text = .{ .color = theme.colors.text_secondary }, .margin = .{ .y = 8 } });
-    if (item.overview_len > 0) {
-        var overview_buf: [512]u8 = undefined;
-        var overview = dvui.textLayout(@src(), .{ .break_lines = true }, .{ .expand = .horizontal, .background = false });
-        overview.addText(safeUtf8Buf(item.overview[0..@min(item.overview_len, item.overview.len)], &overview_buf), .{});
-        overview.deinit();
-    } else {
-        _ = dvui.label(@src(), "No synopsis available.", .{}, .{ .color_text = .{ .color = theme.colors.text_secondary } });
-    }
-    if (dvui.button(@src(), if (poster_details_tv) "See episodes" else "Find sources", .{}, .{
-        .color_fill = .{ .color = theme.colors.accent },
-        .color_text = .{ .color = theme.colors.text_on_accent },
-        .margin = .{ .y = 12 },
-    })) {
-        poster_details_open = false;
-        openOrSearch(item);
     }
 }
 
@@ -1344,7 +1290,7 @@ fn renderCard(item: *state.TmdbItem, idx: usize) void {
         });
         defer info.deinit();
 
-        // Title (click to search torrents)
+        // Open the same title as the poster grid.
         if (dvui.button(@src(), title, .{}, .{
             .id_extra = idx + 500,
             .expand = .horizontal,
@@ -1354,7 +1300,7 @@ fn renderCard(item: *state.TmdbItem, idx: usize) void {
             .color_fill_press = .{ .color = theme.colors.bg_elevated },
             .padding = dvui.Rect.all(0),
         })) {
-            sendToSearch(item);
+            openOrSearch(item);
         }
 
         // Meta row
@@ -1511,14 +1457,9 @@ fn renderCard(item: *state.TmdbItem, idx: usize) void {
     }
 }
 
-fn sendToSearch(item: *state.TmdbItem) void {
-    var query_buf: [256]u8 = std.mem.zeroes([256]u8);
+pub fn stashMovie(item: *const state.TmdbItem) void {
     const title = safeUtf8(item.title[0..@min(item.title_len, item.title.len)]);
     const year = item.year[0..@min(item.year_len, item.year.len)];
-    const qlen = if (year.len > 0)
-        std.fmt.bufPrint(&query_buf, "{s} {s}", .{ title, year }) catch return
-    else
-        std.fmt.bufPrint(&query_buf, "{s}", .{title}) catch return;
     state.stashPendingPlayFull(
         title,
         item.poster_path[0..@min(item.poster_path_len, item.poster_path.len)],
@@ -1530,6 +1471,17 @@ fn sendToSearch(item: *state.TmdbItem) void {
     );
     state.setPendingPlayCatalogId(if (item.id > 0) item.id else 0);
     if (item.id > 0 and item.imdb_id_len > 0) db.movieRememberImdb(item.id, item.imdb_id[0..@min(item.imdb_id_len, item.imdb_id.len)]);
+}
+
+pub fn sendToSearch(item: *state.TmdbItem) void {
+    var query_buf: [256]u8 = std.mem.zeroes([256]u8);
+    const title = safeUtf8(item.title[0..@min(item.title_len, item.title.len)]);
+    const year = item.year[0..@min(item.year_len, item.year.len)];
+    const qlen = if (year.len > 0)
+        std.fmt.bufPrint(&query_buf, "{s} {s}", .{ title, year }) catch return
+    else
+        std.fmt.bufPrint(&query_buf, "{s}", .{title}) catch return;
+    stashMovie(item);
     state.navigateToTab(.Search);
     // Universal (all-source) search — populates resolver.results, which is what
     // the Search tab's universal view renders. triggerSearch() only fills the
@@ -1677,13 +1629,12 @@ pub fn closeTvDetail() void {
 /// shows, otherwise run a universal search. Used by BOTH the poster and the
 /// title so clicking either part of a TV card shows its episodes.
 pub fn openOrSearch(item: *state.TmdbItem) void {
-    // Kid profiles: certification vs. the profile's age cap (profiles_maturity).
-    if (!@import("profiles_maturity.zig").allowTmdb(item)) return;
     const mt = item.media_type[0..@min(item.media_type_len, item.media_type.len)];
-    if (std.mem.eql(u8, mt, "tv"))
-        openTvDetail(item)
-    else
-        sendToSearch(item);
+    if (std.mem.eql(u8, mt, "tv")) {
+        if (@import("profiles_maturity.zig").allowTmdb(item)) openTvDetail(item);
+    } else if (comptime @import("../core/platform_pure.zig").mobile) {
+        if (@import("profiles_maturity.zig").allowTmdb(item)) sendToSearch(item);
+    } else requestDetails(item);
 }
 
 fn fetchSeasons(tmdb_id: i32) void {

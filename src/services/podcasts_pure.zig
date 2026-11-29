@@ -13,6 +13,35 @@
 
 const std = @import("std");
 
+/// The original Sixgun media host is gone. The public collection at
+/// archive.org/details/linuxoutlaws retains the original numbered MP3 filenames.
+pub fn archivedRecording(enclosure: []const u8, buf: []u8) ?[]const u8 {
+    const host_path = if (std.mem.cutPrefix(u8, enclosure, "http://")) |rest| rest else
+        std.mem.cutPrefix(u8, enclosure, "https://") orelse return null;
+    const filename = std.mem.cutPrefix(u8, host_path, "content.sixgun.org/") orelse return null;
+    const suffix = std.mem.cutPrefix(u8, filename, "linuxoutlaws") orelse return null;
+    if (suffix.len != 7 or !std.mem.eql(u8, suffix[3..], ".mp3")) return null;
+    for (suffix[0..3]) |ch| if (!std.ascii.isDigit(ch)) return null;
+    const number = std.fmt.parseInt(u16, suffix[0..3], 10) catch return null;
+    switch (number) {
+        0, 49, 310...319, 352, 361, 368 => return null,
+        else => if (number > 370) return null,
+    }
+    return std.fmt.bufPrint(buf, "https://archive.org/download/linuxoutlaws/{s}", .{filename}) catch null;
+}
+
+test "retired Linux Outlaws enclosures use the archived recording for the exact episode" {
+    var buf: [160]u8 = undefined;
+    try std.testing.expectEqualStrings("https://archive.org/download/linuxoutlaws/linuxoutlaws370.mp3",
+        archivedRecording("http://content.sixgun.org/linuxoutlaws370.mp3", &buf).?);
+    for ([_][]const u8{
+        "https://content.sixgun.org/linuxoutlaws368.mp3", // missing from the archive
+        "https://content.sixgun.org/linuxoutlaws370a.mp3", // a different recording
+        "http://content.sixgun.org/linuxoutlaws370.mp3?token=secret",
+        "https://example.org/linuxoutlaws370.mp3",
+    }) |url| try std.testing.expect(archivedRecording(url, &buf) == null);
+}
+
 // ── Fixed-buffer records (shared with state.zig; no dvui/atomics so std.mem.zeroes works). ──
 
 pub const Podcast = struct {
@@ -28,10 +57,12 @@ pub const Podcast = struct {
     artist_len: usize = 0,
 };
 
+pub const max_enclosure_url = 8192;
+
 pub const Episode = struct {
     title: [200]u8 = std.mem.zeroes([200]u8),
     title_len: usize = 0,
-    audio_url: [512]u8 = std.mem.zeroes([512]u8),
+    audio_url: [max_enclosure_url]u8 = @splat(0),
     audio_url_len: usize = 0,
     date: [40]u8 = std.mem.zeroes([40]u8),
     date_len: usize = 0,
@@ -219,7 +250,8 @@ fn xmlText(dst: []u8, src: []const u8) usize {
     var n: usize = 0;
     while (i < src.len and n < dst.len) {
         if (src[i] == '&') {
-            if (std.mem.indexOfScalarPos(u8, src, i, ';')) |end| {
+            if (std.mem.indexOfScalar(u8, src[i..][0..@min(src.len - i, 16)], ';')) |relative_end| {
+                const end = i + relative_end;
                 const entity = src[i + 1 .. end];
                 const code: ?u21 = if (std.mem.eql(u8, entity, "amp")) '&' else if (std.mem.eql(u8, entity, "quot")) '"' else if (std.mem.eql(u8, entity, "apos")) '\'' else if (std.mem.eql(u8, entity, "lt")) '<' else if (std.mem.eql(u8, entity, "gt")) '>' else if (std.mem.startsWith(u8, entity, "#x")) std.fmt.parseInt(u21, entity[2..], 16) catch null else if (std.mem.startsWith(u8, entity, "#")) std.fmt.parseInt(u21, entity[1..], 10) catch null else null;
                 if (code) |cp| {
@@ -400,10 +432,9 @@ pub fn parseRssEpisodePage(xml: []const u8, out: []Episode, offset: usize) Episo
             const priority: u8 = if (std.ascii.startsWithIgnoreCase(mime, "audio/") or std.ascii.eqlIgnoreCase(mime, "application/ogg")) 3 else if (std.ascii.startsWithIgnoreCase(mime, "video/")) 2 else if (mime.len == 0) 1 else 0;
             if (priority <= selected_priority) continue;
             const u = xmlAttr(enc, "url=\"") orelse continue;
-            if (u.len > e.audio_url.len) continue;
-            var candidate: [512]u8 = undefined;
+            var candidate: [max_enclosure_url + 1]u8 = undefined;
             const candidate_len = xmlText(&candidate, u);
-            if (!isFeedUrl(candidate[0..candidate_len])) continue;
+            if (candidate_len > max_enclosure_url or !isFeedUrl(candidate[0..candidate_len])) continue;
             @memcpy(e.audio_url[0..candidate_len], candidate[0..candidate_len]);
             e.audio_url_len = candidate_len;
             selected_priority = priority;
@@ -636,7 +667,7 @@ pub fn parseDeepLink(link: []const u8) ?PodcastLink {
     var rest = link[prefix.len..];
     const i = std.mem.indexOfScalar(u8, rest, '|') orelse return null;
     const url = rest[0..i];
-    if (url.len == 0) return null;
+    if (url.len > max_enclosure_url or !isFeedUrl(url)) return null;
     rest = rest[i + 1 ..];
     const j = std.mem.indexOfScalar(u8, rest, '|') orelse return null;
     const artwork = rest[0..j];
@@ -945,7 +976,11 @@ fn jsonValueString(value: ?std.json.Value) []const u8 {
 }
 
 pub fn isFeedUrl(url: []const u8) bool {
-    return std.mem.startsWith(u8, url, "https://") or std.mem.startsWith(u8, url, "http://");
+    if (!std.ascii.startsWithIgnoreCase(url, "https://") and !std.ascii.startsWithIgnoreCase(url, "http://")) return false;
+    for (url) |byte| if (byte <= 0x20 or byte == 0x7f) return false;
+    if (!std.unicode.utf8ValidateSlice(url)) return false;
+    const uri = std.Uri.parse(url) catch return false;
+    return uri.host != null and !uri.host.?.isEmpty();
 }
 
 pub fn parseFeedShow(xml: []const u8, url: []const u8) ?Podcast {
@@ -1002,6 +1037,27 @@ test "independent podcast directory merges by feed URL and accepts direct RSS" {
     const show = parseFeedShow("<rss><channel><title>Independent show</title><item><title>Episode</title></item></channel></rss>", "https://example.test/feed").?;
     try std.testing.expectEqualStrings("Independent show", show.name[0..show.name_len]);
     try std.testing.expectEqual(@as(usize, 2), appendUnique(&rows, n, &.{show}));
+}
+
+test "episode URLs preserve the full player limit and reject malformed or oversized addresses" {
+    const start = "https://cdn.test/f?";
+    const padding = try std.testing.allocator.alloc(u8, max_enclosure_url - start.len - 1);
+    defer std.testing.allocator.free(padding);
+    @memset(padding, 'x');
+    const feed = try std.fmt.allocPrint(std.testing.allocator,
+        "<rss><channel><item><title>Full</title><enclosure url='{s}{s}&amp;'/></item>" ++
+        "<item><title>Oversize</title><enclosure url='{s}{s}xy'/></item>" ++
+        "<item><title>Bad host</title><enclosure url='https://'/></item>" ++
+        "<item><title>NUL</title><enclosure url='https://cdn.test/a&#0;.mp3'/></item>" ++
+        "<item><enclosure url='http://cdn.test/missing-title.mp3'/></item></channel></rss>",
+        .{ start, padding, start, padding });
+    defer std.testing.allocator.free(feed);
+    var episodes: [2]Episode = undefined;
+    const page = parseRssEpisodePage(feed, &episodes, 0);
+    try std.testing.expectEqual(@as(usize, 1), page.total);
+    try std.testing.expectEqual(max_enclosure_url, episodes[0].audio_url_len);
+    try std.testing.expectEqual(@as(u8, '&'), episodes[0].audio_url[max_enclosure_url - 1]);
+    try std.testing.expect(parseDeepLink("podcast|https://|art|show|title") == null);
 }
 
 test "RSS enclosures decode XML entities and accept single quoted attributes" {

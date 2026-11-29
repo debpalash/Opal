@@ -25,6 +25,10 @@ const PodPoster = components.CoverSlot;
 
 var pod_posters: [50]PodPoster = @as([50]PodPoster, @splat(.{}));
 
+pub fn deinitPosters() void {
+    for (&pod_posters) |*slot| slot.reset();
+}
+
 pub fn renderContent() void {
     var pageroot = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
     defer pageroot.deinit();
@@ -49,9 +53,9 @@ pub fn renderContent() void {
     }
 
     if (view.selected_idx == null) {
-        renderResults(&view);
+        renderResults(view);
     } else {
-        renderEpisodes(&view);
+        renderEpisodes(view);
     }
 }
 

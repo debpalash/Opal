@@ -77,6 +77,7 @@ pub const Action = union(enum) {
     clip_export,
     retry_current,
     choose_source,
+    try_alternate,
     source_fallback: bool,
     cancel_current,
     close_player,
@@ -172,6 +173,7 @@ pub fn parse(name: []const u8, value: ?[]const u8) ParseError!Action {
     if (std.mem.eql(u8, name, "loop-clear")) return .loop_clear;
     if (std.mem.eql(u8, name, "clip-export")) return .clip_export;
     if (std.mem.eql(u8, name, "retry")) return .retry_current;
+    if (std.mem.eql(u8, name, "try_alternate")) return .try_alternate;
     if (std.mem.eql(u8, name, "choose_source")) return .choose_source;
     if (std.mem.eql(u8, name, "source_fallback")) {
         const flag = try required(value);

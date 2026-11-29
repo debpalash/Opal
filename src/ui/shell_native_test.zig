@@ -8,7 +8,7 @@ const alloc = @import("../core/alloc.zig").allocator;
 const search = @import("../services/search.zig");
 const resolver = @import("../services/resolver.zig");
 const capture = @import("native_capture.zig");
-const Case = struct { name: []const u8, route: router.Route, tab: state.DrawerTab = .TMDB, settings: state.SettingsTab = .General, plugin: router.PluginTab = .sources, sidebar: ?bool = null, navigate_anime: bool = false, hover_sidebar: bool = false, fullscreen_comics: bool = false, toggle_sidebar: bool = false, ui_scale: f32 = 1, scope: ?search.scope_model.Scope = null, remove_scope: bool = false, clear_query: bool = false, clear_query_click: bool = false, submit_query: bool = false, navigate_movies: bool = false, nav_api: bool = false, ranking_fixture: bool = false, comic_reader: bool = false, novels_empty: bool = false, anime_episodes: bool = false, wallpaper_performance: bool = false, continue_fixture: bool = false };
+const Case = struct { name: []const u8, route: router.Route, tab: state.DrawerTab = .TMDB, settings: state.SettingsTab = .General, plugin: router.PluginTab = .sources, sidebar: ?bool = null, navigate_anime: bool = false, hover_sidebar: bool = false, fullscreen_comics: bool = false, toggle_sidebar: bool = false, ui_scale: f32 = 1, scope: ?search.scope_model.Scope = null, remove_scope: bool = false, clear_query: bool = false, clear_query_click: bool = false, submit_query: bool = false, navigate_movies: bool = false, nav_api: bool = false, ranking_fixture: bool = false, comic_reader: bool = false, novels_empty: bool = false, anime_episodes: bool = false, wallpaper_performance: bool = false, continue_fixture: enum { empty, populated, hidden, filtered } = .empty };
 var current: Case = undefined;
 var first_frame = true;
 var preset: theme.ThemePreset = .midnight;
@@ -69,7 +69,7 @@ fn setup() !void {
     state.app.content_cache_enabled = false;
     state.app.taste_enabled = false;
 
-    if (current.continue_fixture) seedContinueFixture();
+    if (current.route == .home) seedContinueFixture();
     if (current.comic_reader) {
         field(&state.app.comic.title, &state.app.comic.title_len, "Beck - Mongolian Chop Squad — A very long chapter title");
         state.app.comic.page_count = 87;
@@ -353,7 +353,10 @@ fn draw() !void {
         try @import("shell.zig").render();
         scaled.deinit();
     } else try @import("shell.zig").render();
-    if (current.route == .home and frames >= 5) try std.testing.expect(@import("home.zig").shelf_actions_visible_for_test);
+    if (current.route == .home and state.app.router.current == .home and frames >= 5) {
+        try std.testing.expect(@import("home.zig").shelf_actions_visible_for_test);
+        try std.testing.expectEqual(current.continue_fixture == .populated, @import("home.zig").continue_visible_for_test);
+    }
     if (std.mem.eql(u8, current.name, "jackett-connection")) {
         const editor = @import("jackett_connection.zig");
         const ids = editor.field_label_ids_for_test;
@@ -519,11 +522,20 @@ fn seedContinueFixture() void {
         item.percent = pure.percentOf(row.resume_secs, row.duration_secs);
         item.home_pinned = row.pinned;
     }
-    @import("../services/library_store.zig").seedContinueForTest(&items);
+    const store = @import("../services/library_store.zig");
+    switch (current.continue_fixture) {
+        .empty => store.seedContinueForTest(&.{}, 0),
+        .hidden => store.seedContinueForTest(&.{}, 2),
+        .filtered => {
+            field(&items[0].title, &items[0].title_len, "Adults only");
+            store.seedContinueForTest(items[0..1], 0);
+        },
+        .populated => store.seedContinueForTest(&items, 0),
+    }
 }
 
 fn cleanup() void {
-    if (current.continue_fixture) @import("../services/library_store.zig").seedContinueForTest(&.{});
+    if (current.route == .home) @import("../services/library_store.zig").seedContinueForTest(&.{}, 0);
     state.app.fullscreen_player_idx = null;
     @import("../services/wallpapers.zig").deinit();
     @import("wallpaper_image.zig").deinit();
@@ -597,8 +609,11 @@ test "Native shell offline route pixel capture" {
         .{ .name = "scope-clear", .route = .search, .scope = .music, .clear_query = true },
         .{ .name = "wallpaper-large-grid", .route = .browse, .tab = .Wallpapers, .wallpaper_performance = true },
         .{ .name = "home", .route = .home },
-        .{ .name = "home-continue", .route = .home, .continue_fixture = true },
+        .{ .name = "home-continue", .route = .home, .continue_fixture = .populated },
+        .{ .name = "home-continue-hidden", .route = .home, .continue_fixture = .hidden },
+        .{ .name = "home-continue-filtered", .route = .home, .continue_fixture = .filtered },
         .{ .name = "search", .route = .search },
+        .{ .name = "all-content-connect", .route = .search, .clear_query = true },
         .{ .name = "watching", .route = .watching },
         .{ .name = "downloads", .route = .downloads },
         .{ .name = "queue", .route = .queue },

@@ -163,7 +163,7 @@ class IsolatedOpal:
         if os.name == "posix":
             self.setup_path.chmod(0o600)
 
-    def start(self, *, require_setup: bool = True, https_proxy: bool = False) -> str:
+    def start(self, *, require_setup: bool = True, https_proxy: bool = False, windowed: bool = False) -> str:
         assert BINARY is not None
         self._require_free_port()
         for directory in (
@@ -194,16 +194,17 @@ class IsolatedOpal:
                 "XDG_CONFIG_HOME": str(self.config_root),
                 "XDG_CACHE_HOME": str(self.root / "xdg-cache"),
                 "XDG_DATA_HOME": str(self.root / "xdg-data"),
-                "OPAL_HEADLESS": "1",
+                "OPAL_HEADLESS": "0" if windowed else "1",
                 # CI has no audio device. Exercise real decoding and playback
                 # through null output, independent of host mpv overrides.
-                "OPAL_MPV_OPTS": "ao=null;vo=null",
+                "OPAL_MPV_OPTS": "ao=null" if windowed else "ao=null;vo=null",
             }
         )
         env.pop("OPAL_WEB_BIND", None)
         env["OPAL_HTTPS_PROXY"] = "1" if https_proxy else "0"
-        env.pop("DISPLAY", None)
-        env.pop("WAYLAND_DISPLAY", None)
+        if not windowed:
+            env.pop("DISPLAY", None)
+            env.pop("WAYLAND_DISPLAY", None)
         self.process = subprocess.Popen(
             [str(BINARY)],
             cwd=REPO_ROOT,

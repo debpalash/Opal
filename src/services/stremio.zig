@@ -148,18 +148,22 @@ fn applyDebrid(tmpl: []const u8, provider: []const u8, key: []const u8, out: []u
 /// = the addon manifest URL, written by the plugin manager). No addon is active
 /// until the user installs it. The universal resolver reads installed_addons.
 pub fn loadInstalledAddons() void {
+    installed_count = readInstalledAddons(&installed_addons).len;
+}
+
+pub fn readInstalledAddons(out: []Addon) []Addon {
     const io = @import("../core/io_global.zig");
     const sc = @import("../core/source_config.zig");
-    installed_count = 0;
+    var count: usize = 0;
 
     var dir_buf: [600]u8 = undefined;
     const dir_path = sc.sourcesDir(&dir_buf);
-    var dir = io.cwdOpenDir(dir_path, .{ .iterate = true }) catch return;
+    var dir = io.cwdOpenDir(dir_path, .{ .iterate = true }) catch return out[0..0];
     defer dir.close(io.io());
 
     var it = dir.iterate();
     while (it.next(io.io()) catch null) |entry| {
-        if (installed_count >= installed_addons.len) break;
+        if (count >= out.len) break;
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".json")) continue;
 
         var fp_buf: [700]u8 = undefined;
@@ -173,7 +177,7 @@ pub fn loadInstalledAddons() void {
         const url_v = parsed.value.object.get("stremio") orelse continue; // not a Stremio addon
         if (url_v != .string or url_v.string.len == 0) continue;
 
-        var inst = &installed_addons[installed_count];
+        var inst = &out[count];
         inst.* = std.mem.zeroes(Addon);
         const id = entry.name[0 .. entry.name.len - 5];
         const nlen = @min(id.len, inst.name.len - 1);
@@ -199,8 +203,9 @@ pub fn loadInstalledAddons() void {
             inst.types_len = tl;
         };
         inst.installed = true;
-        installed_count += 1;
+        count += 1;
     }
+    return out[0..count];
 }
 
 /// Populates installed_addons directly (the universal resolver reads that list).

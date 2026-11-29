@@ -13,7 +13,7 @@
 //!                       → pure.parseItunes → state.app.podcasts.results[]
 //!   loadEpisodes(idx) → reliable fetch of the show's feedUrl (RSS)
 //!                       → pure.parseRssEpisodes → state.app.podcasts.episodes[]
-//!   playEpisode(idx)  → browser.loadContentDirect(audio enclosure url) → mpv
+//!   playEpisode(idx)  → playRecording → browser.playDirect → mpv
 
 const std = @import("std");
 const state = @import("../core/state.zig");
@@ -91,24 +91,32 @@ pub const Snapshot = struct {
     episodes_failed: bool,
 };
 
-pub fn snapshot() Snapshot {
-    var view: Snapshot = undefined;
-    copySnapshot(&view);
-    return view;
+// Desktop view storage stays off the UI stack. Workers only write the publication
+// arrays, and the owner thread refreshes these rows when their generation changes.
+var desktop_view: Snapshot = undefined;
+var desktop_generation: ?u64 = null;
+pub fn snapshot() *const Snapshot {
+    parse_mutex.lock();
+    defer parse_mutex.unlock();
+    copySnapshotLocked(&desktop_view, desktop_generation != publication_gen);
+    desktop_generation = publication_gen;
+    return &desktop_view;
 }
 
 pub fn copySnapshot(out: *Snapshot) void {
     parse_mutex.lock();
     defer parse_mutex.unlock();
-    copySnapshotLocked(out);
+    copySnapshotLocked(out, true);
 }
 
-fn copySnapshotLocked(out: *Snapshot) void {
+fn copySnapshotLocked(out: *Snapshot, copy_rows: bool) void {
     out.generation = publication_gen;
-    out.results = state.app.podcasts.results;
     out.result_count = @min(state.app.podcasts.result_count, state.app.podcasts.results.len);
-    out.episodes = state.app.podcasts.episodes;
     out.episode_count = @min(state.app.podcasts.episode_count, state.app.podcasts.episodes.len);
+    if (copy_rows) {
+        @memcpy(out.results[0..out.result_count], state.app.podcasts.results[0..out.result_count]);
+        @memcpy(out.episodes[0..out.episode_count], state.app.podcasts.episodes[0..out.episode_count]);
+    }
     out.episode_offset = episode_offset;
     out.episode_total = episode_total;
     out.selected_idx = state.app.podcasts.selected_idx;
@@ -562,14 +570,14 @@ fn markEpisodeFailure(generation: u32) void {
 
 pub fn loadEpisodes(idx: usize) void {
     if (@import("builtin").is_test and loading_fixture_for_test) return;
-    startEpisodes(idx, true);
+    _ = startEpisodes(idx, true);
 }
 
-fn startEpisodes(idx: usize, reset_retry: bool) void {
+pub fn startEpisodes(idx: usize, reset_retry: bool) bool {
     parse_mutex.lock();
-    if (reset_retry and idx >= state.app.podcasts.result_count) {
+    if ((reset_retry and idx >= state.app.podcasts.result_count) or (!reset_retry and state.app.podcasts.selected_idx != idx)) {
         parse_mutex.unlock();
-        return;
+        return false;
     }
     state.app.podcasts.selected_idx = idx;
     if (reset_retry) {
@@ -604,6 +612,7 @@ fn startEpisodes(idx: usize, reset_retry: bool) void {
         episode_request.finish(job.generation, &state.app.podcasts.episodes_loading);
         markEpisodeFailure(job.generation);
     };
+    return true;
 }
 
 pub fn retryEpisodesIfDue() bool {
@@ -613,7 +622,7 @@ pub fn retryEpisodesIfDue() bool {
     parse_mutex.lock();
     const selected = state.app.podcasts.selected_idx;
     parse_mutex.unlock();
-    if (selected) |idx| startEpisodes(idx, false);
+    if (selected) |idx| _ = startEpisodes(idx, false);
     return true;
 }
 
@@ -665,8 +674,6 @@ fn episodeWorker(job: EpisodeJob) void {
 
 fn publishEpisodes(generation: u32, body: []const u8) bool {
     if (episode_request.current() != generation or !rssBodyValid(body)) return false;
-    const parsed = alloc.alloc(pure.Episode, state.app.podcasts.episodes.len) catch return false;
-    defer alloc.free(parsed);
     const owned_body = alloc.dupe(u8, body) catch return false;
     parse_mutex.lock();
     defer parse_mutex.unlock();
@@ -674,6 +681,7 @@ fn publishEpisodes(generation: u32, body: []const u8) bool {
         alloc.free(owned_body);
         return false;
     }
+    const parsed = &state.app.podcasts.episodes;
     var page = pure.parseRssEpisodePage(body, parsed, episode_offset);
     if (page.count == 0 and page.total > 0) {
         episode_offset = ((page.total - 1) / parsed.len) * parsed.len;
@@ -682,7 +690,6 @@ fn publishEpisodes(generation: u32, body: []const u8) bool {
     if (episode_body) |old| alloc.free(old);
     episode_body = owned_body;
     episode_total = page.total;
-    @memcpy(state.app.podcasts.episodes[0..page.count], parsed[0..page.count]);
     state.app.podcasts.episode_count = page.count;
     publication_gen +%= 1;
     logs.pushLog("info", "podcasts", "Episodes loaded (RSS)", false);
@@ -715,9 +722,7 @@ pub fn changeEpisodePage(generation: u64, forward: bool) void {
 // Play — stream the audio enclosure URL through mpv
 // ══════════════════════════════════════════════════════════
 
-/// Load episode `idx`'s audio enclosure URL straight into mpv. The URL is a
-/// direct audio stream, so loadContentDirect (no content-type routing) is used
-/// — creating a player if none exists and revealing the player page.
+/// Play the selected recording through the shared direct media player.
 pub fn playEpisode(idx: usize) void {
     _ = playEpisodeAtGeneration(idx, null);
 }
@@ -725,41 +730,19 @@ pub fn playEpisode(idx: usize) void {
 /// Validate the row identity and copy it in one critical section. The player
 /// receives owned metadata, never an index into a page that may have changed.
 pub fn playEpisodeAtGeneration(idx: usize, generation: ?u64) bool {
-    const view = alloc.create(Snapshot) catch return false;
-    defer alloc.destroy(view);
     parse_mutex.lock();
-    if ((generation != null and generation.? != publication_gen) or idx >= state.app.podcasts.episode_count) {
+    if ((generation != null and generation.? != publication_gen) or idx >= state.app.podcasts.episode_count or idx >= state.app.podcasts.episodes.len) {
         parse_mutex.unlock();
         return false;
     }
-    copySnapshotLocked(view);
+    const episode = state.app.podcasts.episodes[idx];
+    const artwork = selected_artwork;
+    const art_len = selected_artwork_len;
+    const show = state.app.podcasts.selected_name;
+    const show_len = state.app.podcasts.selected_name_len;
     parse_mutex.unlock();
-    const e = &view.episodes[idx];
-    if (e.audio_url_len == 0) return false;
-
-    // Snapshot every field into locals BEFORE the play call — a concurrent
-    // re-search can reorder/overwrite results[] and episodes[] mid-frame, and
-    // the buffers we hand to loadContentDirectMeta must stay valid + stable.
-    var url_buf: [512]u8 = undefined;
-    const ulen = @min(e.audio_url_len, url_buf.len);
-    @memcpy(url_buf[0..ulen], e.audio_url[0..ulen]);
-
-    // Episode title → now-playing title. Show name (selected_name, already a
-    // snapshot) → subtitle. Show artwork from the selected result row.
-    var title_buf: [200]u8 = undefined;
-    const tlen = @min(e.title_len, title_buf.len);
-    @memcpy(title_buf[0..tlen], e.title[0..tlen]);
-
-    var name_buf: [160]u8 = undefined;
-    const nlen = @min(view.selected_name_len, name_buf.len);
-    @memcpy(name_buf[0..nlen], view.selected_name[0..nlen]);
-
-    var art_buf: [300]u8 = undefined;
-    const alen = @min(view.selected_artwork_len, art_buf.len);
-    @memcpy(art_buf[0..alen], view.selected_artwork[0..alen]);
-
-    @import("browser.zig").loadContentDirectMeta(url_buf[0..ulen], art_buf[0..alen], title_buf[0..tlen], name_buf[0..nlen]);
-    armNowPlaying(url_buf[0..ulen], art_buf[0..alen], name_buf[0..nlen], title_buf[0..tlen]);
+    if (episode.audio_url_len == 0 or episode.audio_url_len > episode.audio_url.len) return false;
+    playRecording(episode.audio_url[0..episode.audio_url_len], artwork[0..art_len], episode.title[0..episode.title_len], show[0..show_len]);
     logs.pushLog("info", "podcasts", "Streaming podcast episode", false);
     return true;
 }
@@ -783,9 +766,24 @@ pub fn playEpisodeAtGeneration(idx: usize, generation: ?u64) bool {
 /// only refreshed every ~2s by the player, so anything tighter is wasted work.
 const NP_INTERVAL_MS: i64 = 5000;
 
+/// Keep the feed URL as the progress key even when a publisher's recording has moved.
+fn playRecording(url: []const u8, art: []const u8, title: []const u8, show: []const u8) void {
+    var buf: [160]u8 = undefined;
+    const archive = pure.archivedRecording(url, &buf);
+    @import("browser.zig").playDirect(.{
+        .origin = .podcast,
+        .url = url,
+        .fallback_url = archive orelse "",
+        .history_identity = if (archive != null) url else "",
+        .art_url = art,
+        .title = title,
+        .subtitle = show,
+    });
+}
+
 /// Remember the episode just handed to mpv so `tickNowPlaying` can mirror it.
 /// UI-THREAD ONLY (playEpisode / openDeepLink).
-fn armNowPlaying(url: []const u8, art: []const u8, show: []const u8, title: []const u8) void {
+pub fn armNowPlaying(url: []const u8, art: []const u8, show: []const u8, title: []const u8) void {
     const p = &state.app.podcasts;
     if (url.len == 0 or url.len > p.np_url.len) {
         p.np_active = false;
@@ -825,7 +823,7 @@ pub fn tickNowPlaying() void {
     }
     const pl = state.app.players.items[state.app.active_player_idx];
     const cur = pl.current_url[0..@min(pl.current_url_len, pl.current_url.len)];
-    if (!std.mem.eql(u8, cur, url)) {
+    if (!std.mem.eql(u8, cur, url) and !std.mem.eql(u8, pl.history_identity[0..pl.history_identity_len], url)) {
         p.np_active = false;
         return;
     }
@@ -833,12 +831,12 @@ pub fn tickNowPlaying() void {
     var pos: f64 = 0;
     var dur: f64 = 0;
     if (!@import("../core/db.zig").watchGetProgress(url, &pos, &dur)) return;
-    if (pos <= 0) return;
+    if (!std.math.isFinite(pos) or !std.math.isFinite(dur) or pos <= 0 or dur <= 0) return;
 
     const show = p.np_show[0..p.np_show_len];
     const title = p.np_title[0..p.np_title_len];
     const art = p.np_art[0..p.np_art_len];
-    var link_buf: [1200]u8 = undefined;
+    var link_buf: [pure.max_enclosure_url + 1024]u8 = undefined;
     const link = pure.formatDeepLink(&link_buf, url, art, show, title);
     if (link.len == 0) return;
     @import("library_store.zig").upsertProgress(
@@ -859,8 +857,7 @@ pub fn tickNowPlaying() void {
 /// this URL (player.tryResumePosition) — the same path a fresh play takes.
 pub fn openDeepLink(link: []const u8) void {
     const l = pure.parseDeepLink(link) orelse return;
-    @import("browser.zig").loadContentDirectMeta(l.url, l.artwork, l.title, l.show);
-    armNowPlaying(l.url, l.artwork, l.show, l.title);
+    playRecording(l.url, l.artwork, l.title, l.show);
     logs.pushLog("info", "podcasts", "Resuming podcast episode", false);
 }
 

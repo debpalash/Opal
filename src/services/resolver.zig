@@ -395,6 +395,11 @@ fn normalizeQuery(raw: []const u8, buf: *[256]u8) []const u8 {
 }
 
 /// Main entry: fire all backends in parallel
+fn currentIntent() []const u8 {
+    if (thread_sink) |sink| return sink.intent;
+    return resolver_intent[0..resolver_intent_len];
+}
+
 pub fn resolve(query: []const u8, intent: []const u8) void {
     _ = resolveTracked(query, intent);
 }
@@ -576,7 +581,7 @@ var run_gen: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
 threadlocal var worker_gen: u32 = 0;
 /// Public provider requests stop as soon as their owning search wave is superseded.
 fn workerCancellation() ?@import("../core/bounded_process.zig").CancelEpoch {
-    if (thread_sink != null) return null;
+    if (thread_sink) |sink| return sink.cancel;
     return .{ .epoch32 = .{ .value = &run_gen, .expected = worker_gen } };
 }
 threadlocal var worker_reported: SourceStatus = .done;
@@ -901,6 +906,9 @@ pub const Sink = struct {
     /// empty and falls back to the module-level query; a warm carries its own,
     /// because it is resolving something other than what the user just typed.
     query: []const u8 = "",
+    cancel: ?bounded_process.CancelEpoch = null,
+    intent: []const u8 = "auto",
+    film: ?*const state.TmdbItem = null,
 };
 
 /// Sink for THIS thread. null = the live results the UI renders.
@@ -1025,6 +1033,111 @@ pub fn searchTorrentsPrivate(query: []const u8, out: []ResolvedItem) usize {
     return sink.count;
 }
 
+/// A title lookup owns its result sink, so opening or closing a film never
+/// replaces the Search page or supersedes a remote client's search.
+pub const FilmBackend = enum {
+    local,
+    jellyfin,
+    plex,
+    stremio,
+    yts,
+    indexers,
+    torznab,
+    plugins,
+    archive,
+
+    pub fn enabled(b: FilmBackend) bool {
+        return switch (b) {
+            .local => sourceOn(.local),
+            .jellyfin => sourceOn(.jellyfin) and @import("jellyfin.zig").connectionSnapshot().connected,
+            .plex => @import("plex.zig").connectionSnapshot().server_len > 0,
+            .stremio, .archive => sourceOn(.stremio),
+            .yts, .indexers, .torznab => sourceOn(.torrent),
+            .plugins => true,
+        };
+    }
+};
+
+pub const FilmOffer = struct { item: ?ResolvedItem = null, failed: bool = false };
+
+pub fn filmOffer(backend: FilmBackend, film: *const state.TmdbItem, cancellation: bounded_process.CancelEpoch) FilmOffer {
+    if (cancellation.fired()) return .{};
+    const title = film.title[0..film.title_len];
+    if (title.len == 0) return .{};
+    const rows = alloc.alloc(ResolvedItem, 24) catch return .{ .failed = true };
+    defer alloc.free(rows);
+    var sink: Sink = .{ .items = rows, .query = title, .cancel = cancellation, .intent = "movie", .film = film };
+    // Called only on a dedicated worker, independently of the live resolver.
+    thread_sink = &sink;
+    defer thread_sink = null;
+    worker_reported = .done;
+    worker_produced = false;
+    var q: [256]u8 = @splat(0);
+    @memcpy(q[0..title.len], title);
+    const imdb = film.imdb_id[0..film.imdb_id_len];
+    switch (backend) {
+        .local => resolveLocalFiles(q, title.len),
+        .jellyfin => resolveJellyfin(q, title.len),
+        .plex => resolvePlex(q, title.len),
+        .stremio => {
+            if (imdb.len == 0) {
+                resolveStremio(q, title.len);
+            } else {
+                const stremio = @import("stremio.zig");
+                var buffer: [stremio.installed_addons.len]stremio.Addon = undefined;
+                _ = queryStremioAddons(stremio.readInstalledAddons(&buffer), &.{"movie"}, imdb);
+            }
+        },
+        .yts => resolveYts(q, title.len),
+        .indexers => resolveTorrentsNova2(q, title.len),
+        .torznab => resolveTorznab(q, title.len),
+        .plugins => resolveInstalledPlugins(q, title.len),
+        .archive => resolveArchive(q, title.len),
+    }
+    if (sink.count > 0) return .{ .item = sink.items[0] };
+    return .{ .failed = sourceStatusIsFailure(worker_reported) };
+}
+
+/// Native Search opens movie metadata inside the same dialog as Browse.
+pub fn openSearchItem(row: *const ResolvedItem) void {
+    if (row.source != .tmdb or !std.mem.eql(u8, row.catalog_kind[0..row.catalog_kind_len], "movie")) return playResolvedItem(row);
+    var movie: state.TmdbItem = .{ .id = row.catalog_id, .rating = row.rating };
+    copyField(&movie.title, &movie.title_len, row.name[0..row.name_len]);
+    copyField(&movie.imdb_id, &movie.imdb_id_len, row.catalog_imdb[0..row.catalog_imdb_len]);
+    copyField(&movie.overview, &movie.overview_len, row.summary[0..row.summary_len]);
+    copyField(&movie.poster_path, &movie.poster_path_len, row.poster_url[0..row.poster_url_len]);
+    copyField(&movie.media_type, &movie.media_type_len, "movie");
+    if (row.year > 0) {
+        const year = std.fmt.bufPrint(&movie.year, "{d}", .{row.year}) catch "";
+        movie.year_len = year.len;
+    }
+    @import("tmdb.zig").requestDetails(&movie);
+}
+
+pub fn filmMatches(film: *const state.TmdbItem, row: *const ResolvedItem) bool {
+    const view = searchView(row);
+    if ((!view.playable and !view.torrent) or view.kind == .shows or view.kind == .music or view.kind == .books) return false;
+    if (row.source == .jellyfin or row.source == .plex) {
+        if (!std.ascii.eqlIgnoreCase(row.catalog_kind[0..row.catalog_kind_len], "movie")) return false;
+    }
+    const identity = @import("media_identity_pure.zig");
+    if (identity.parseImdb(film.imdb_id[0..film.imdb_id_len])) |film_id| {
+        if (identity.parseImdb(row.catalog_imdb[0..row.catalog_imdb_len])) |result_id| return result_id == film_id;
+    }
+    const title = film.title[0..film.title_len];
+    const name = row.name[0..row.name_len];
+    const year = std.fmt.parseInt(u16, film.year[0..film.year_len], 10) catch 0;
+    if (row.year > 0 and year > 0 and row.year != year) return false;
+    if (year > 0 and row.year == year and @import("resolver_rank.zig").sameTitleIgnoringSpacing(title, name)) return true;
+    if (row.source == .local) {
+        const parsed = @import("release_name_pure.zig").parseBest(name, row.url[0..row.url_len]);
+        if (parsed.is_tv) return false;
+        return year > 0 and year == parsed.year and @import("resolver_rank.zig").sameTitleIgnoringSpacing(title, parsed.titleText());
+    }
+    if (@import("subtitles_pure.zig").findSxxEyy(name) != null) return false;
+    return @import("search_content_pure.zig").releaseMatches(title, year, name);
+}
+
 /// Malware-shaped torrent rows (an executable or archive posing as media, a
 /// payload-sized "1080p", a blocklisted info-hash) never enter any result list,
 /// so nothing can show, rank, auto-play or queue them.
@@ -1057,6 +1170,7 @@ fn pushResult(item: ResolvedItem) bool {
     if (thread_sink) |s| {
         // Private buffer, single owner: no lock, and no contention with the UI
         // thread reading `results` every frame.
+        if (s.film) |movie| if (!filmMatches(movie, &item)) return false;
         const accepted = pushInto(s.items, &s.count, &s.from_cache, item, s.query);
         if (accepted) worker_produced = true;
         return accepted;
@@ -1104,7 +1218,9 @@ fn pushInto(
 
     var scored_item = item;
     const match_info = computeMatchAgainst(scored_item, query);
-    if (match_info.match_pct == 0) return false;
+    // An IMDb-identified stream may be labelled only "1080p". It already
+    // passed the title dialog's identity check before entering this sink.
+    if (match_info.match_pct == 0 and !(thread_sink != null and thread_sink.?.film != null)) return false;
 
     const search_query = if (query.len > 0) query else resolver_query[0..resolver_query_len];
     copyField(&scored_item.preference_query, &scored_item.preference_query_len, search_query);
@@ -1722,7 +1838,10 @@ fn storeToCache() void {
 /// mutex used to begin a new run. A prior failure is terminal and cannot be
 /// accidentally erased by a later `.done` completion.
 fn finishWorker(st: *std.atomic.Value(SourceStatus), outcome: SourceStatus) void {
-    if (thread_sink != null) return;
+    if (thread_sink != null) {
+        noteWorkerOutcome(outcome);
+        return;
+    }
 
     lifecycle_mutex.lock();
     defer lifecycle_mutex.unlock();
@@ -1794,7 +1913,7 @@ fn computeMatchAgainst(item: ResolvedItem, query_override: []const u8) MatchInfo
     const query = if (query_override.len > 0) query_override else resolver_query[0..resolver_query_len];
     const name = item.name[0..item.name_len];
     // Browsing connected libraries has no terms to match. Keep valid items.
-    if (query.len == 0 and std.mem.eql(u8, resolver_intent[0..resolver_intent_len], "connected"))
+    if (query.len == 0 and std.mem.eql(u8, currentIntent(), "connected"))
         return .{ .match_pct = 100, .score = 0 };
 
     var lower_name: [256]u8 = undefined;
@@ -1815,7 +1934,7 @@ fn computeMatchAgainst(item: ResolvedItem, query_override: []const u8) MatchInfo
 
     if (match_words == 0) return .{ .match_pct = 0, .score = 9999 };
 
-    const intent = resolver_intent[0..resolver_intent_len];
+    const intent = currentIntent();
     const is_movie_or_show = std.mem.eql(u8, intent, "movie") or std.mem.eql(u8, intent, "show");
 
     var source_w: u32 = switch (item.source) {
@@ -2293,7 +2412,7 @@ fn resolveJellyfin(query_buf: [256]u8, qlen: usize) void {
     var enc_buf: [768]u8 = undefined;
     const encoded = @import("../core/http.zig").urlEncode(query_buf[0..qlen], &enc_buf);
     var url_buf: [1200]u8 = undefined;
-    const url = std.fmt.bufPrint(&url_buf, "{s}/Users/{s}/Items?searchTerm={s}&Limit=10&Recursive=true&IncludeItemTypes=Movie,Series,Episode,Audio&Fields=Overview,UserData", .{
+    const url = std.fmt.bufPrint(&url_buf, "{s}/Users/{s}/Items?searchTerm={s}&Limit=10&Recursive=true&IncludeItemTypes=Movie,Series,Episode,Audio&Fields=Overview,UserData,ProviderIds", .{
         std.mem.trimEnd(u8, connection.server[0..connection.server_len], "/"),
         connection.user_id[0..connection.user_id_len],
         encoded,
@@ -2358,10 +2477,13 @@ fn resolveJellyfin(query_buf: [256]u8, qlen: usize) void {
         copyField(&item.url, &item.url_len, id);
         copyField(&item.name, &item.name_len, name);
         copyField(&item.summary, &item.summary_len, Field.string(entry, "Overview"));
+        const year = Field.number(entry, "ProductionYear");
+        if (year > 0 and year <= 9999) item.year = @intFromFloat(year);
         const rating = Field.number(entry, "CommunityRating");
         if (rating > 0 and rating <= 10) item.rating = rating;
         item.duration_secs = Field.number(entry, "RunTimeTicks") / 10_000_000;
         if (entry == .object) {
+            if (entry.object.get("ProviderIds")) |ids| copyField(&item.catalog_imdb, &item.catalog_imdb_len, Field.string(ids, "Imdb"));
             if (entry.object.get("UserData")) |user_data|
                 item.resume_position_secs = Field.number(user_data, "PlaybackPositionTicks") / 10_000_000;
         }
@@ -2387,7 +2509,8 @@ fn resolvePlex(query_buf: [256]u8, qlen: usize) void {
         return;
     }
     for (found[0..count]) |entry| {
-        var item = ResolvedItem{ .source = .plex };
+        var item = ResolvedItem{ .source = .plex, .year = entry.year };
+        if (entry.movie) copyField(&item.catalog_kind, &item.catalog_kind_len, "movie");
         copyField(&item.name, &item.name_len, entry.title[0..entry.title_len]);
         copyField(&item.detail, &item.detail_len, entry.detail[0..entry.detail_len]);
         copyField(&item.url, &item.url_len, entry.identity[0..entry.identity_len]);
@@ -2419,6 +2542,8 @@ fn resolveInstalledPlugins(query_buf: [256]u8, qlen: usize) void {
         // Plugin scores are adapter-defined; do not pretend they share /10 units.
         const media_type = entry.row.media_type[0..entry.row.media_type_len];
         const year = entry.row.year[0..entry.row.year_len];
+        item.year = std.fmt.parseInt(u16, year, 10) catch 0;
+        copyField(&item.catalog_kind, &item.catalog_kind_len, media_type);
         const detail = if (year.len > 0)
             std.fmt.bufPrint(&item.detail, "{s} · {s} · {s}", .{ entry.plugin_name[0..entry.plugin_name_len], media_type, year }) catch entry.plugin_name[0..entry.plugin_name_len]
         else if (media_type.len > 0)
@@ -2531,7 +2656,7 @@ fn resolveTorrentsNova2(query_buf: [256]u8, qlen: usize) void {
         py,    "engines/nova2.py", @import("dpi_bypass_pure.zig").engineTimeoutArg(engine_env != null),
         "all", "all",              query,
     };
-    const owned_generation = worker_gen;
+    const cancellation = workerCancellation();
 
     // Keep nova2's incremental rows, but delegate its complete process-tree
     // lifecycle to the shared streaming guard. The epoch is the generation
@@ -2546,10 +2671,8 @@ fn resolveTorrentsNova2(query_buf: [256]u8, qlen: usize) void {
         .cwd = state.resourceRoot(),
         .env_map = if (engine_env) |*m| m else null,
         .stderr_behavior = .Ignore,
-        .cancel_epoch = .{ .epoch32 = .{
-            .value = &run_gen,
-            .expected = owned_generation,
-        } },
+        .cancel_epoch = cancellation,
+        .cancel_flag = @import("../core/workers.zig").quittingSignal(),
     });
     process.start() catch {
         outcome = .unavailable;
@@ -2584,7 +2707,7 @@ fn resolveTorrentsNova2(query_buf: [256]u8, qlen: usize) void {
         }
         // The watchdog is what wakes a blocked reader. This in-loop check
         // avoids parsing or publishing one more buffered row after supersession.
-        if (run_gen.load(.acquire) != owned_generation) {
+        if (cancellation != null and cancellation.?.fired()) {
             process.requestStop();
             break;
         }
@@ -2653,7 +2776,7 @@ fn resolveTorrentsNova2(query_buf: [256]u8, qlen: usize) void {
     // A successor owns all live status and result state. finishWorker's locked
     // generation gate is the final defense; returning here also avoids turning
     // an expected cancellation into a noisy source error.
-    if (run.cancelled or run_gen.load(.acquire) != owned_generation) return;
+    if (run.cancelled or (cancellation != null and cancellation.?.fired())) return;
 
     if (run.timed_out) {
         outcome = .timed_out;
@@ -3129,7 +3252,7 @@ fn resolveArchive(query_buf: [256]u8, qlen: usize) void {
     // and picks an audio file; every other intent keeps the default movies path
     // exactly as-is. The intent is the same global computeMatch reads (set before
     // any worker spawns); worker_gen still guards pushResult against stale waves.
-    const audio_mode = ap.isAudioIntent(resolver_intent[0..resolver_intent_len]);
+    const audio_mode = ap.isAudioIntent(currentIntent());
 
     // q value — percent-encode the whole thing (urlEncode handles the spaces,
     // parens and colons IA's Lucene query syntax needs). A broad audio-mediatype
@@ -4166,7 +4289,7 @@ fn resolveImdbKeyless(
     out_outcome: *SourceStatus,
 ) usize {
     const kl = @import("keyless_tv_pure.zig");
-    const intent = resolver_intent[0..resolver_intent_len];
+    const intent = currentIntent();
     out_outcome.* = .no_results;
 
     // The keyless TV detail page already knows the show's IMDb id.
@@ -4227,7 +4350,7 @@ fn resolveImdbId(
     if (api_key.len == 0) return resolveImdbKeyless(query, out_imdb, out_is_series, out_outcome);
     var imdb_len: usize = 0;
     out_outcome.* = .no_results;
-    const intent = resolver_intent[0..resolver_intent_len];
+    const intent = currentIntent();
     const tv_id = state.app.tmdb.tv_id;
 
     // ── Resolve TMDB ID → IMDB ID ──
@@ -4375,8 +4498,9 @@ fn resolveStremio(query_buf: [256]u8, qlen: usize) void {
     const stremio_pure = @import("stremio_pure.zig");
     // Neutral: query only the Stremio addons the user has installed via the
     // plugin manager (re-read each search so installs/uninstalls take effect).
-    stremio.loadInstalledAddons();
-    if (stremio.installed_count == 0) {
+    var buffer: [stremio.installed_addons.len]stremio.Addon = undefined;
+    const addons = stremio.readInstalledAddons(&buffer);
+    if (addons.len == 0) {
         noteWorkerOutcome(.unavailable);
         return;
     }
@@ -4399,9 +4523,9 @@ fn resolveStremio(query_buf: [256]u8, qlen: usize) void {
     // Anime with no IMDb id (or an explicit anime intent) is addressed by Kitsu
     // id instead. A query that did resolve to tt… never pays for this lookup.
     var kitsu_tried = false;
-    if (stremio_pure.wantsKitsu(imdb_len > 0, resolver_intent[0..resolver_intent_len])) {
+    if (stremio_pure.wantsKitsu(imdb_len > 0, currentIntent())) {
         kitsu_tried = true;
-        if (resolveStremioKitsu(query, ep_season, ep_episode)) return;
+        if (resolveStremioKitsu(addons, query, ep_season, ep_episode)) return;
     }
 
     if (imdb_len == 0) {
@@ -4413,17 +4537,17 @@ fn resolveStremio(query_buf: [256]u8, qlen: usize) void {
     var id_buf: [48]u8 = undefined;
     const stream_id = stremio_pure.imdbStreamId(&id_buf, imdb_id[0..imdb_len], is_series, ep_season, ep_episode) orelse return;
     const types = [_][]const u8{if (is_series) "series" else "movie"};
-    const rows = queryStremioAddons(&types, stream_id);
+    const rows = queryStremioAddons(addons, &types, stream_id);
     // An anime the IMDb route found but no addon had streams for is retried by
     // Kitsu id; see stremio_pure.wantsKitsuFallback.
-    if (stremio_pure.wantsKitsuFallback(rows, kitsu_tried)) _ = resolveStremioKitsu(query, ep_season, ep_episode);
+    if (stremio_pure.wantsKitsuFallback(rows, kitsu_tried)) _ = resolveStremioKitsu(addons, query, ep_season, ep_episode);
 }
 
 /// Kitsu route: one catalog lookup turns the title into `kitsu:<id>[:<episode>]`,
 /// then the addons that declare the kitsu prefix are queried. Returns true when
 /// the Kitsu id was resolved and the addons were asked (or the search was
 /// superseded) — the caller then skips the IMDb route.
-fn resolveStremioKitsu(query: []const u8, season: i32, episode: i32) bool {
+fn resolveStremioKitsu(addons: []const @import("stremio.zig").Addon, query: []const u8, season: i32, episode: i32) bool {
     const stremio = @import("stremio.zig");
     const sp = @import("stremio_pure.zig");
     const kl = @import("keyless_tv_pure.zig");
@@ -4431,8 +4555,7 @@ fn resolveStremioKitsu(query: []const u8, season: i32, episode: i32) bool {
     // No installed addon speaks kitsu ids → no lookup request at all.
     // (Manifest answers are cached per process by stremio.servesStream.)
     var any_kitsu = false;
-    probe: for (0..stremio.installed_count) |ai| {
-        const addon = &stremio.installed_addons[ai];
+    probe: for (addons) |*addon| {
         for ([_][]const u8{ "anime", "series", "movie" }) |media_type| {
             const serves = stremio.servesStream(addon.url[0..addon.url_len], media_type, sp.kitsu_probe_id) orelse break;
             if (serves) {
@@ -4473,19 +4596,18 @@ fn resolveStremioKitsu(query: []const u8, season: i32, episode: i32) bool {
     var id_buf: [32]u8 = undefined;
     const stream_id = sp.kitsuStreamId(&id_buf, match, episode) orelse return false;
     const types = sp.kitsuTypes(match.is_movie);
-    _ = queryStremioAddons(&types, stream_id);
+    _ = queryStremioAddons(addons, &types, stream_id);
     return true;
 }
 
 /// Ask every installed addon that declares a stream resource for `stream_id`
 /// (under the first of `types` it serves) and publish its rows.
-fn queryStremioAddons(types: []const []const u8, stream_id: []const u8) usize {
+fn queryStremioAddons(addons: []const @import("stremio.zig").Addon, types: []const []const u8, stream_id: []const u8) usize {
     var published: usize = 0;
     const stremio = @import("stremio.zig");
     const stremio_pure = @import("stremio_pure.zig");
-    for (0..stremio.installed_count) |ai| {
-        if (thread_sink == null and run_gen.load(.acquire) != worker_gen) return published;
-        const addon = &stremio.installed_addons[ai];
+    for (addons) |*addon| {
+        if (workerCancellation()) |token| if (token.fired()) return published;
         const base = addon.url[0..addon.url_len];
 
         // Catalog/meta/subtitle addons have no stream endpoint; asking them
@@ -4536,6 +4658,8 @@ fn queryStremioAddons(types: []const []const u8, stream_id: []const u8) usize {
         };
         for (parsed[0..count]) |source| {
             var item = ResolvedItem{ .source = .stremio, .transport = source, .seeds = source.seeds };
+            if (std.mem.eql(u8, media_type.?, "movie") and @import("media_identity_pure.zig").parseImdb(stream_id) != null)
+                copyField(&item.catalog_imdb, &item.catalog_imdb_len, stream_id);
             copyField(&item.url, &item.url_len, source.url[0..source.url_len]);
             const name = if (source.title_len > 0) source.title[0..source.title_len] else addon.name[0..addon.name_len];
             copyField(&item.name, &item.name_len, name);
@@ -4705,7 +4829,9 @@ pub fn playResolvedItem(item: *const ResolvedItem) void {
     switch (item.source) {
         .jellyfin => {
             const jf = @import("jellyfin.zig");
-            jf.playItem(item.jf_item_id[0..item.jf_item_id_len]);
+            const position = item.resume_position_secs;
+            const resume_secs: ?f64 = if (@import("../player/watch_history_pure.zig").resumeEligible(position, item.duration_secs)) position else null;
+            jf.playItemWithMetadata(item.jf_item_id[0..item.jf_item_id_len], item.name[0..item.name_len], resume_secs);
             state.gotoPlayer();
         },
         .plex => @import("plex.zig").playSearchItem(

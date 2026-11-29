@@ -114,7 +114,12 @@ fn savePlaybackPositionImpl(url: []const u8, position: f64, duration: f64, publi
     // run BEFORE the nearly-finished early-return or finishes would never be seen.
     if (publish_activity) @import("activity.zig").onProgress(persisted.identity, percent);
     // Don't save if nearly finished — treat as "watched"
-    if (percent > whp.FINISHED_FRACTION * 100.0) return;
+    if (percent > whp.FINISHED_FRACTION * 100.0) {
+        var path_buf: [2048]u8 = undefined;
+        const path = wh.resolveFileKey(url, &path_buf);
+        wh.mirrorLocalProgress(path, path, position, duration, path);
+        return;
+    }
     // Don't save very early positions (<2%)
     if (percent < 2 and position < 5) return;
 
@@ -137,7 +142,7 @@ fn savePlaybackPositionImpl(url: []const u8, position: f64, duration: f64, publi
     db.bindText(stmt, 5, file_key);
     db.bindText(stmt, 6, reopen);
     db.bindInt(stmt, 7, @max(0, catalog_tmdb_id));
-    _ = db.step(stmt);
+    if (db.step(stmt) == db.c.SQLITE_DONE) wh.mirrorLocalProgress(file_key, name, position, duration, reopen);
 }
 
 /// Get saved playback position for a URL. Returns position in seconds, 0 if

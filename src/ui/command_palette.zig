@@ -100,7 +100,6 @@ fn runCommand(cmd: Command) void {
         if (tab == .Search) @import("../services/search.zig").changeSearchScope(.all);
         state.navigateToTabNow(tab);
     } else if (cmd.route) |route| {
-        if (route == .home) @import("home.zig").showOverview();
         state.app.router.navigate(route);
     } else if (cmd.action) |action| {
         action();

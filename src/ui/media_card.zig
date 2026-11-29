@@ -212,7 +212,7 @@ fn cornerGravity(corner: Corner) [2]f32 {
 pub fn badge(corner: Corner, text: []const u8, style: BadgeStyle) void {
     const g = cornerGravity(corner);
     _ = dvui.label(@src(), "{s}", .{text}, .{
-        .id_extra = @intFromEnum(corner),
+        .id_extra = @backingInt(corner),
         .gravity_x = g[0],
         .gravity_y = g[1],
         .background = true,
@@ -238,7 +238,7 @@ pub fn ratingBadge(corner: Corner, rating: f32) void {
     const g = cornerGravity(corner);
     const tint = if (rating >= 7) theme.colors.success else if (rating >= 5) theme.colors.warning else theme.colors.text_secondary;
     var pill = dvui.box(@src(), .{ .dir = .horizontal }, .{
-        .id_extra = @intFromEnum(corner),
+        .id_extra = @backingInt(corner),
         .gravity_x = g[0],
         .gravity_y = g[1],
         .background = true,
@@ -320,7 +320,13 @@ pub fn title(text: []const u8, lines: u8) bool {
     dvui.labelNoFmt(@src(), shown, .{}, bw.data().options.strip().override(bw.style()).override(.{ .gravity_x = 0, .gravity_y = 0, .padding = dvui.Rect.all(0) }));
     bw.drawFocus();
     const clicked = bw.clicked();
+    const wd = bw.data().*;
+    const show_full_title = bw.hovered() and (if (lines >= 2)
+        std.mem.endsWith(u8, shown, "…")
+    else
+        font.textSizeEx(text, .{}).w > width - 4);
     bw.deinit();
+    if (show_full_title) components.tip(@src(), wd, text);
     return clicked;
 }
 

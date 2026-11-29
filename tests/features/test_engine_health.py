@@ -532,13 +532,12 @@ def resolve_torrents_has_a_watchdog():
         "finite monotonic deadline": ".timeout_ms = 180 * 1000" in block,
         "hard output budget": ".max_output_bytes = 64 * 1024 * 1024" in block
             and "process.noteOutput" in block,
-        "worker generation captured": "const owned_generation = worker_gen;" in block,
-        "replacement-run cancellation": ".cancel_epoch" in block
-            and ".value = &run_gen" in block
-            and ".expected = owned_generation" in block,
+        "worker generation captured": "const cancellation = workerCancellation();" in block
+            and ".value = &run_gen, .expected = worker_gen" in rv,
+        "replacement-run cancellation": ".cancel_epoch = cancellation" in block
+            and "if (thread_sink) |sink| return sink.cancel;" in rv,
         "buffered rows stop after replacement":
-            "run_gen.load(.acquire) != owned_generation" in block
-            and "process.requestStop()" in block,
+            "cancellation.?.fired()" in block and "process.requestStop()" in block,
         "streamed rows preserved": "process.stdout()" in block
             and "takeDelimiter('\\n')" in block,
         "single lifecycle finish": "const run = process.finish();" in block

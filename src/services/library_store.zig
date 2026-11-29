@@ -52,13 +52,13 @@ fn refreshRailsLocked() void {
 }
 
 /// Native fixtures have no database; seed the Continue snapshot directly.
-pub fn seedContinueForTest(rows: []const pure.LibraryItem) void {
+pub fn seedContinueForTest(rows: []const pure.LibraryItem, hidden: usize) void {
     rail_mutex.lock();
     defer rail_mutex.unlock();
     const n = @min(rows.len, continue_rows.len);
     @memcpy(continue_rows[0..n], rows[0..n]);
     continue_len = n;
-    hidden_continue = 0;
+    hidden_continue = hidden;
     rail_version = version.load(.acquire);
 }
 
@@ -269,7 +269,36 @@ fn readRow(stmt: ?*db.Stmt, out: *pure.LibraryItem) void {
     out.home_pinned = db.columnInt64(stmt, 12) != 0;
 }
 
-const COLS = "kind,item_id,title,poster,resume_secs,duration_secs,percent,is_favorite,user_rating,next_label,deep_link,home_hidden,home_pinned";
+const COLS = "kind,item_id,title,poster,resume_secs,duration_secs,percent,is_favorite,user_rating,next_label,deep_link,home_hidden,home_pinned,rowid";
+
+fn readHomeRow(stmt: ?*db.Stmt, item: *pure.LibraryItem) void {
+    readRow(stmt, item);
+    const id = db.columnText(stmt, 1) orelse return;
+    const link = db.columnText(stmt, 10) orelse "";
+    if (id.len > item.item_id_len or link.len > item.deep_link_len) {
+        item.overflow_rowid = db.columnInt64(stmt, 13);
+        item.overflow_id_hash = std.hash.Wyhash.hash(0, id);
+    }
+}
+
+pub fn homeActionText(item: *const pure.LibraryItem, comptime field: enum { item_id, deep_link }, allocator: std.mem.Allocator) ?[]const u8 {
+    const rowid = item.overflow_rowid orelse return switch (field) {
+        .item_id => item.item_id[0..item.item_id_len],
+        .deep_link => item.deep_link[0..item.deep_link_len],
+    };
+    const stmt = db.prepare("SELECT item_id,deep_link FROM library_items WHERE rowid=?1 AND kind=?2 AND deleted=0") orelse return null;
+    defer db.finalize(stmt);
+    db.bindInt64(stmt, 1, rowid);
+    db.bindText(stmt, 2, item.kind[0..item.kind_len]);
+    if (db.step(stmt) != db.c.SQLITE_ROW) return null;
+    const id = db.columnText(stmt, 0) orelse return null;
+    if (std.hash.Wyhash.hash(0, id) != item.overflow_id_hash) return null;
+    const value = switch (field) {
+        .item_id => id,
+        .deep_link => db.columnText(stmt, 1) orelse return null,
+    };
+    return allocator.dupe(u8, value) catch null;
+}
 
 /// Continue-watching rows (in-progress, newest first) into `out`; count filled.
 /// Served from the rail cache when no mutator has run since the last call.
@@ -305,7 +334,7 @@ fn loadContinueUncached(out: []pure.LibraryItem) ?usize {
         const result = db.step(stmt);
         if (result == db.c.SQLITE_DONE) break;
         if (result != db.c.SQLITE_ROW) return null;
-        readRow(stmt, &out[n]);
+        readHomeRow(stmt, &out[n]);
     }
     return n;
 }
@@ -387,7 +416,7 @@ fn loadFavoritesUncached(out: []pure.LibraryItem) ?usize {
         const result = db.step(stmt);
         if (result == db.c.SQLITE_DONE) break;
         if (result != db.c.SQLITE_ROW) return null;
-        readRow(stmt, &out[n]);
+        readHomeRow(stmt, &out[n]);
     }
     return n;
 }

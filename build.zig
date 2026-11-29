@@ -443,6 +443,8 @@ fn buildSupported(b: *std.Build) void {
         "Native updater", "Native toast", "Native Search", "Native WebP", "Native media offline", "Native shell offline", "Native global modals", "Native activity offline", "Native agent tasks offline", "Native operator activity offline", "Native agents overview offline", "Native browser hub", "Native embedded browser", "Native browser protections", "Native Browse", "Browse fanout", "Native torrent handoff", "Native TV episodes",
     } });
     const run_native_suite = b.addRunArtifact(native_suite);
+    // The OpenGL readback fixture exercises the opt-in GPU renderer on Linux.
+    if (target.result.os.tag == .linux) run_native_suite.setEnvironmentVariable("OPAL_VIDEO_RENDER", "gpu");
     if (is_windows) run_native_suite.setEnvironmentVariable("PATH", b.fmt("{s};{s}", .{ msys_path_prefix, b.graph.environ_map.get("PATH") orelse "" }));
     b.step("test-native-ui", "Verify all native desktop fixtures with one compilation").dependOn(&run_native_suite.step);
     // CI runs this binary directly (no --listen): the runner then prints

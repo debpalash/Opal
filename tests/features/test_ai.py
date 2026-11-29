@@ -396,12 +396,12 @@ def test_chat_console():
         return "fail", "streaming spinner / copy action missing"
     if "phaseLabel" not in gr:
         return "fail", "agent phase (tool steps) not surfaced in transcript"
-    hp = _src("src/ui/home_pure.zig")
-    if "renderChatMode" not in hm or "What are we watching tonight?" not in (hm + hp):
-        return "fail", "home chat console (hero/transcript/composer) missing"
+    shell = _src("src/ui/shell.zig")
+    if "pub fn renderAssistant()" not in hm or "grid.renderChatMessages()" not in hm or 'home.zig").renderAssistant()' not in shell:
+        return "fail", "Assistant route or its wrapped chat transcript missing"
     if "scrollToOffset" not in hm:
         return "fail", "auto-follow scroll missing"
-    return "pass", "console transcript + hero + follow-scroll + agent steps wired"
+    return "pass", "Assistant route, wrapped transcript, follow-scroll and agent steps wired"
 
 
 @test("OMDb Ratings Enrichment", "Enrichment")

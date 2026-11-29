@@ -702,53 +702,55 @@ pub fn renderUrlInput(is_large: bool) void {
     }
     if (!is_large) components.tip(@src(), paste_wd, i18n.t(.header_paste));
 
-    // Inline mic button — push-to-talk / record
-    {
-        const voice = @import("../services/ai_voice.zig");
-        const ai_chat_mod = @import("../services/ai_chat.zig");
-        const mic_color: dvui.Color = if (voice.is_recording.load(.acquire))
-            theme.colors.danger
-        else
-            theme.colors.text_tertiary;
-        var mic_wd: dvui.WidgetData = undefined;
-        if (dvui.buttonIcon(@src(), "", icons.tvg.lucide.mic, .{}, .{}, .{
-            .data_out = &mic_wd,
+    renderChatVoiceButtons(!is_large);
+
+    // Handle Enter / Play click
+    if (clicked_load or enter_pressed) submitInput();
+}
+
+pub fn renderChatVoiceButtons(show_tips: bool) void {
+    const transparent = theme.transparent;
+    const voice = @import("../services/ai_voice.zig");
+    const ai_chat_mod = @import("../services/ai_chat.zig");
+    const mic_color: dvui.Color = if (voice.is_recording.load(.acquire))
+        theme.colors.danger
+    else
+        theme.colors.text_tertiary;
+    var mic_wd: dvui.WidgetData = undefined;
+    if (dvui.buttonIcon(@src(), "", icons.tvg.lucide.mic, .{}, .{}, .{
+        .data_out = &mic_wd,
+        .gravity_y = 0.5,
+        .color_text = @import("color_compat.zig").wrap(mic_color),
+        .color_fill = @import("color_compat.zig").wrap(transparent),
+        .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
+        .color_fill_press = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
+        .border = dvui.Rect.all(0),
+        .padding = dvui.Rect.all(theme.spacing.xs),
+        .min_size_content = .{ .w = 18, .h = 18 },
+    })) {
+        @import("../core/logs.zig").pushLog("info", "mic", "button clicked", false);
+        voice.toggleMicRecording();
+    }
+    if (show_tips) components.tip(@src(), mic_wd, "Mic / push-to-talk");
+
+    // Emergency stop when anything is active
+    const is_active = voice.conversation_active.load(.acquire) or voice.is_recording.load(.acquire) or voice.is_speaking.load(.acquire) or ai_chat_mod.is_generating.load(.acquire);
+    if (is_active) {
+        var stop_wd: dvui.WidgetData = undefined;
+        if (dvui.buttonIcon(@src(), "", icons.tvg.lucide.square, .{}, .{}, .{
+            .data_out = &stop_wd,
             .gravity_y = 0.5,
-            .color_text = @import("color_compat.zig").wrap(mic_color),
+            .color_text = @import("color_compat.zig").wrap(theme.colors.danger),
             .color_fill = @import("color_compat.zig").wrap(transparent),
             .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
             .color_fill_press = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
             .border = dvui.Rect.all(0),
             .padding = dvui.Rect.all(theme.spacing.xs),
-            .min_size_content = .{ .w = 18, .h = 18 },
         })) {
-            @import("../core/logs.zig").pushLog("info", "mic", "button clicked", false);
-            voice.toggleMicRecording();
+            ai_chat_mod.stopAll();
         }
-        if (!is_large) components.tip(@src(), mic_wd, "Mic / push-to-talk");
-
-        // Emergency stop when anything is active
-        const is_active = voice.conversation_active.load(.acquire) or voice.is_recording.load(.acquire) or voice.is_speaking.load(.acquire) or ai_chat_mod.is_generating.load(.acquire);
-        if (is_active) {
-            var stop_wd: dvui.WidgetData = undefined;
-            if (dvui.buttonIcon(@src(), "", icons.tvg.lucide.square, .{}, .{}, .{
-                .data_out = &stop_wd,
-                .gravity_y = 0.5,
-                .color_text = @import("color_compat.zig").wrap(theme.colors.danger),
-                .color_fill = @import("color_compat.zig").wrap(transparent),
-                .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
-                .color_fill_press = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
-                .border = dvui.Rect.all(0),
-                .padding = dvui.Rect.all(theme.spacing.xs),
-            })) {
-                ai_chat_mod.stopAll();
-            }
-            if (!is_large) components.tip(@src(), stop_wd, i18n.t(.common_stop));
-        }
+        if (show_tips) components.tip(@src(), stop_wd, i18n.t(.common_stop));
     }
-
-    // Handle Enter / Play click
-    if (clicked_load or enter_pressed) submitInput();
 }
 
 /// Process the current input buffer (`state.app.magnet_buf`) through the same

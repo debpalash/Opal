@@ -1213,29 +1213,30 @@ pub fn playSearchItem(deep_link: []const u8, fallback_part: []const u8, title: [
 }
 
 // ── UI ───────────────────────────────────────────────────────────────────────
+pub fn renderConnectionForm() void {
+    var panel = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .max_size_content = .{ .w = 480, .h = std.math.floatMax(f32) }, .gravity_x = 0.5, .margin = dvui.Rect.all(20), .padding = dvui.Rect.all(20), .background = true, .color_fill = .{ .color = theme.colors.bg_surface }, .corners = theme.dims.rad_md });
+    defer panel.deinit();
+    _ = dvui.label(@src(), "Connect Plex", .{}, .{ .font = dvui.themeGet().font_heading, .color_text = .{ .color = theme.colors.text_primary } });
+    components.bodyText(@src(), "Browse your movies, shows, and music in Opal. Sign in through Plex in your browser to connect your library.", theme.colors.text_secondary);
+    const awaiting = conn_state.load(.acquire) == .awaiting;
+    if (dvui.button(@src(), if (awaiting) "Waiting…" else "Connect with Plex", .{}, .{
+        .color_fill = .{ .color = theme.colors.accent },
+        .color_text = .{ .color = theme.colors.text_on_accent },
+        .corners = theme.dims.rad_sm,
+        .padding = .{ .x = 12, .y = 8, .w = 12, .h = 8 },
+    })) {
+        connect();
+    }
+    if (status_msg_len > 0) {
+        _ = dvui.label(@src(), "{s}", .{status_msg[0..status_msg_len]}, .{ .color_text = .{ .color = if (conn_state.load(.acquire) == .err) theme.colors.danger else theme.colors.accent }, .padding = .{ .x = 0, .y = 10, .w = 0, .h = 0 } });
+    }
+}
+
 pub fn renderContent() void {
     var page = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
     defer page.deinit();
 
-    if (!isConnected()) {
-        var panel = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .max_size_content = .{ .w = 480, .h = std.math.floatMax(f32) }, .gravity_x = 0.5, .margin = dvui.Rect.all(20), .padding = dvui.Rect.all(20), .background = true, .color_fill = .{ .color = theme.colors.bg_surface }, .corners = theme.dims.rad_md });
-        defer panel.deinit();
-        _ = dvui.label(@src(), "Connect Plex", .{}, .{ .font = dvui.themeGet().font_heading, .color_text = .{ .color = theme.colors.text_primary } });
-        components.bodyText(@src(), "Browse your movies, shows, and music in Opal. Sign in through Plex in your browser to connect your library.", theme.colors.text_secondary);
-        const awaiting = conn_state.load(.acquire) == .awaiting;
-        if (dvui.button(@src(), if (awaiting) "Waiting…" else "Connect with Plex", .{}, .{
-            .color_fill = .{ .color = theme.colors.accent },
-            .color_text = .{ .color = theme.colors.text_on_accent },
-            .corners = theme.dims.rad_sm,
-            .padding = .{ .x = 12, .y = 8, .w = 12, .h = 8 },
-        })) {
-            connect();
-        }
-        if (status_msg_len > 0) {
-            _ = dvui.label(@src(), "{s}", .{status_msg[0..status_msg_len]}, .{ .color_text = .{ .color = if (conn_state.load(.acquire) == .err) theme.colors.danger else theme.colors.accent }, .padding = .{ .x = 0, .y = 10, .w = 0, .h = 0 } });
-        }
-        return;
-    }
+    if (!isConnected()) return renderConnectionForm();
 
     // A restored token (init() → conn_state = .connected) skips the sign-in panel
     // above, but nothing else ever loaded the library: fetchSections() had zero

@@ -345,8 +345,8 @@ def test_taste_receipts():
     return "fail", "taste receipts not fully wired"
 
 
-@test("Exact resume: schema v4 + path and catalog identity", "Database")
-def test_exact_resume_schema_v4():
+@test("Exact resume: schema v5 + path and catalog identity", "Database")
+def test_exact_resume_schema_v5():
     # Replays the shipped v1→v2 migration (player/watch_history.zig
     # migrateSchema) against a scratch sqlite seeded with the LEGACY schema:
     # existing percent-keyed rows must survive, gain position_secs /
@@ -393,8 +393,8 @@ def test_exact_resume_schema_v4():
         return "fail", "torrent row must keep the legacy name key (empty file_key)"
     if conn.execute("SELECT COUNT(*) FROM watch_history").fetchone()[0] != 3:
         return "fail", "migration lost rows"
-    if conn.execute("PRAGMA user_version").fetchone()[0] != 4:
-        return "fail", "user_version not stamped to 4"
+    if conn.execute("PRAGMA user_version").fetchone()[0] != 5:
+        return "fail", "user_version not stamped to 5"
     backup_cols = [r[1] for r in conn.execute("PRAGMA table_info(watch_history_backup)")]
     if not all(col in backup_cols for col in ("position_secs", "duration_secs", "file_key", "catalog_tmdb_id")):
         return "fail", "history backup not kept schema-compatible"
