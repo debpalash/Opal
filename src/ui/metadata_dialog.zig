@@ -4,8 +4,8 @@ const c = @import("../core/c.zig");
 const state = @import("../core/state.zig");
 const theme = @import("theme.zig");
 const icons = @import("icons");
-
-const TRANSPARENT: dvui.Color = .{ .r = 0, .g = 0, .b = 0, .a = 0 };
+const components = @import("components.zig");
+const formatBytes = @import("../core/storage_usage_pure.zig").formatBytes;
 
 pub const FileFixture = struct { name: []const u8, size: u64 };
 pub const Fixture = struct { name: []const u8, files: []const FileFixture };
@@ -29,16 +29,17 @@ pub fn renderMetadataDialog() void {
     var open = true;
     var win = dvui.floatingWindow(@src(), .{
         .modal = true,
+        .modal_alpha = components.backdropAlpha(),
         .center_on = dvui.windowRect(),
         .window_avoid = .none,
         .open_flag = &open,
         .resize = .none,
-    }, .{
+    }, components.dialogOptions(.{
         .min_size_content = dialog_size,
         .max_size_content = dvui.Options.MaxSize.size(dialog_size),
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
         .corners = theme.dims.rad_lg,
-    });
+    }));
     defer win.deinit();
     win.autoPosition();
     win.autoSize();
@@ -46,7 +47,7 @@ pub fn renderMetadataDialog() void {
         test_dialog_rect = win.data().rect;
         test_row_count = 0;
     }
-    win.dragAreaSet(dvui.windowHeader("Torrent files", "", &open));
+    win.dragAreaSet(components.dialogHeader("Torrent files", &open));
     if (!open) {
         c.mpv.torrent_remove(state.torrentSession(), state.app.pending_magnet_tid);
         state.app.pending_magnet_tid = -1;
@@ -64,8 +65,9 @@ pub fn renderMetadataDialog() void {
         var footer = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_x = 1.0 });
         if (@import("builtin").is_test) test_footer_rect = footer.data().rect;
         defer footer.deinit();
-        // Ghost Cancel — text-only danger, no resting fill.
-        if (dvui.button(@src(), "Cancel", .{}, .{ .color_fill = @import("color_compat.zig").wrap(TRANSPARENT), .color_text = @import("color_compat.zig").wrap(theme.colors.danger), .padding = theme.dims.pad_sm })) {
+        footerSpacer();
+        // Cancel only dismisses the pending fetch — neutral, not destructive.
+        if (components.actionButton(@src(), "Cancel", .secondary, 0)) {
             c.mpv.torrent_remove(state.torrentSession(), state.app.pending_magnet_tid);
             state.app.pending_magnet_tid = -1;
         }
@@ -106,7 +108,6 @@ pub fn renderMetadataDialog() void {
         const f_len = std.mem.indexOfScalar(u8, &f_name, 0) orelse 255;
         const safe_name = @import("../core/text.zig").safeUtf8(f_name[0..f_len]);
         const sz: u64 = if (fixture()) |data| data.files[@intCast(i)].size else @intCast(@max(0, c.mpv.torrent_get_file_size(state.torrentSession(), state.app.pending_magnet_tid, i)));
-        const sz_mb = @as(f64, @floatFromInt(sz)) / (1024.0 * 1024.0);
 
         var f_row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = @intCast(i), .expand = .horizontal, .margin = .{ .x = 0, .y = 0, .w = 0, .h = 8 } });
 
@@ -119,12 +120,13 @@ pub fn renderMetadataDialog() void {
         const selected = &state.app.pending_files_selection[@as(usize, @intCast(i))];
         _ = dvui.checkbox(@src(), selected, "", .{ .color_fill = @import("color_compat.zig").wrap(if (selected.*) theme.colors.accent else theme.colors.bg_surface), .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle), .color_text = @import("color_compat.zig").wrap(theme.colors.text_on_accent) });
 
-        var f_buf: [300]u8 = undefined;
-        if (@import("opal-fmt").bufPrintZ(&f_buf, "{s} ({d:.1} MB)", .{ safe_name, sz_mb })) |n| {
-            var text = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false });
-            text.addText(n, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary), .font = theme.mediaTitleFont(safe_name, dvui.themeGet().font_body) });
-            text.deinit();
-        } else |_| {}
+        // Size sits in its own right-aligned column so long release names
+        // wrap without dragging the number into the middle of a line.
+        var size_buf: [32]u8 = undefined;
+        dvui.labelNoFmt(@src(), formatBytes(sz, &size_buf), .{}, .{ .gravity_x = 1.0, .gravity_y = 0.0, .margin = .{ .x = theme.spacing.md, .y = 0, .w = 0, .h = 0 }, .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary) });
+        var text = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false });
+        text.addText(safe_name, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary), .font = theme.mediaTitleFont(safe_name, dvui.themeGet().font_body) });
+        text.deinit();
 
         f_row.deinit();
     }
@@ -135,14 +137,15 @@ pub fn renderMetadataDialog() void {
     var footer = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .w = 0, .h = 44 }, .margin = .{ .x = 0, .y = theme.spacing.md, .w = 0, .h = 0 } });
     defer footer.deinit();
 
-    // Ghost Cancel — text-only danger.
-    if (dvui.button(@src(), "Cancel", .{}, .{ .color_fill = @import("color_compat.zig").wrap(TRANSPARENT), .color_text = @import("color_compat.zig").wrap(theme.colors.danger), .padding = .{ .x = theme.spacing.md, .y = 6, .w = theme.spacing.md, .h = 6 } })) {
+    footerSpacer();
+    // Cancel discards the pending metadata fetch — neutral, not destructive.
+    if (components.actionButton(@src(), "Cancel", .secondary, 1)) {
         c.mpv.torrent_remove(state.torrentSession(), state.app.pending_magnet_tid);
         state.app.pending_magnet_tid = -1;
     }
 
     // Primary action — the single accent affordance of the dialog.
-    if (dvui.button(@src(), "Start Download", .{}, .{ .color_fill = @import("color_compat.zig").wrap(theme.colors.accent), .color_text = @import("color_compat.zig").wrap(theme.colors.text_on_accent), .padding = .{ .x = theme.spacing.md, .y = 6, .w = theme.spacing.md, .h = 6 }, .margin = .{ .x = theme.spacing.sm, .y = 0, .w = 0, .h = 0 } })) {
+    if (components.actionButton(@src(), "Start Download", .primary, 2)) {
         var fi: i32 = 0;
         const shown_dl = @min(f_count, @as(@TypeOf(f_count), @intCast(state.app.pending_files_selection.len)));
         while (fi < shown_dl) : (fi += 1) {
@@ -173,4 +176,10 @@ pub fn renderMetadataDialog() void {
 
         state.app.pending_magnet_tid = -1; // Closes dialog
     }
+}
+
+/// Flexible gap that pushes the dialog's buttons to the right edge.
+fn footerSpacer() void {
+    var spacer = dvui.box(@src(), .{}, .{ .expand = .horizontal });
+    spacer.deinit();
 }

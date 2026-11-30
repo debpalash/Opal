@@ -24,9 +24,45 @@ const theme = @import("theme.zig");
 const components = @import("components.zig");
 const cc = @import("color_compat.zig");
 pub const pure = @import("media_card_pure.zig");
+/// Artwork tint (anime_images.tint / components.ambientFill input).
+pub const Tint = @import("../core/artwork_tint_pure.zig").Rgb;
+
+/// Card/cover corner radius (spec: cards are radius.md).
+pub const RADIUS: f32 = theme.radius.md;
 
 pub const Aspect = pure.Aspect;
 pub const Footer = pure.Footer;
+const layout = @import("browse_layout_pure.zig");
+const mobile = @import("../core/platform_pure.zig").mobile;
+comptime {
+    std.debug.assert(pure.TOUCH_TARGET >= @import("mobile_layout_pure.zig").MIN_TOUCH);
+}
+
+/// Phone-sized touch device (either orientation): compact card footers and
+/// 44pt card actions. Always false on desktop builds (comptime).
+pub fn phone() bool {
+    if (comptime !mobile) return false;
+    const scale = @import("../core/scale_pure.zig");
+    const w = dvui.windowRect();
+    return layout.phoneDevice(true, scale.layoutUnits(w.w, state.app.ui_scale), scale.layoutUnits(w.h, state.app.ui_scale));
+}
+
+/// Catalog grid columns: phone density (3 posters/squares, 2 channels) on a
+/// phone-width mobile grid, `pure.columns` everywhere else. Card margins are
+/// always `pure.MARGIN` (8pt between neighbours).
+pub fn gridColumns(aspect: Aspect, avail_w: f32, target_w: f32, min_count: usize, max_count: usize) pure.Columns {
+    return layout.gridColumns(layout.phoneGrid(mobile, avail_w), aspect, avail_w, target_w, pure.MARGIN, min_count, max_count);
+}
+
+/// Video results: a one-column 16:9 list on phones.
+pub fn videoColumns(avail_w: f32, target_w: f32, min_count: usize, max_count: usize) pure.Columns {
+    return layout.videoColumns(layout.phoneGrid(mobile, avail_w), avail_w, target_w, pure.MARGIN, min_count, max_count);
+}
+
+/// `desktop` footer, or the compact phone footer (title + one meta line).
+pub fn cardFooter(desktop: Footer) Footer {
+    return layout.cardFooter(phone(), desktop);
+}
 
 pub fn titleFont() dvui.Font {
     return dvui.themeGet().font_heading.withSize(theme.font_size.body);
@@ -37,7 +73,7 @@ pub fn metaFont() dvui.Font {
 }
 
 fn metrics() pure.Metrics {
-    return .{ .title_line = titleFont().lineHeight(), .meta_line = metaFont().lineHeight() };
+    return .{ .title_line = titleFont().lineHeight(), .meta_line = metaFont().lineHeight(), .action_row = pure.actionRowHeight(phone()) };
 }
 
 /// Footer height for the live fonts — use for cards, skeletons and spacers.
@@ -83,7 +119,7 @@ pub const Cover = struct {
                 .expand = .both,
                 .border = dvui.Rect.all(2),
                 .color_border = cc.wrap(if (self.focused) theme.colors.accent else theme.colors.border_strong),
-                .corners = dvui.CornerRect.all(theme.radius.lg),
+                .corners = dvui.CornerRect.all(RADIUS),
             });
             ring.deinit();
         }
@@ -101,7 +137,7 @@ pub fn coverBegin(width: f32, cover_h: f32, focused: bool) Cover {
         .background = true,
         .color_fill = cc.wrap(theme.colors.bg_elevated),
         .color_fill_hover = cc.wrap(theme.colors.bg_hover),
-        .corners = dvui.CornerRect.all(theme.radius.lg),
+        .corners = dvui.CornerRect.all(RADIUS),
         .min_size_content = .{ .w = width, .h = cover_h },
         .max_size_content = .{ .w = width, .h = cover_h },
         .padding = dvui.Rect.all(0),
@@ -109,6 +145,8 @@ pub fn coverBegin(width: f32, cover_h: f32, focused: bool) Cover {
         .border = dvui.Rect.all(0),
     });
     button.processEvents();
+    // Flat at rest; hover/focus lifts the cover (elevation.sm).
+    if (focused or button.hovered()) button.data().options.box_shadow = theme.elevation.sm();
     button.drawBackground();
     const stack = dvui.overlay(@src(), .{ .expand = .both });
     active_width = width;
@@ -163,6 +201,8 @@ pub const ArtOptions = struct {
     placeholder: []const u8 = icons.tvg.lucide.image,
     /// Natural image size: crop to fill instead of stretching (thumbnails).
     natural: ?dvui.Size = null,
+    /// Title tint for the missing-art placeholder gradient (null → accent_dim).
+    tint: ?Tint = null,
 };
 
 /// Artwork, a loading skeleton, or a quiet kind-glyph placeholder.
@@ -175,22 +215,80 @@ pub fn art(tex: ?dvui.Texture, opts: ArtOptions) void {
         }
         _ = dvui.image(@src(), .{ .source = .{ .texture = t }, .uv = uv }, .{
             .expand = .both,
-            .corners = dvui.CornerRect.all(theme.radius.lg),
+            .corners = dvui.CornerRect.all(RADIUS),
         });
         return;
     }
     if (opts.loading) {
-        components.coverSkeleton(@src(), 0, theme.radius.lg);
+        components.coverSkeleton(@src(), 0, RADIUS);
         return;
     }
-    placeholder(opts.placeholder);
+    placeholderTinted(opts.placeholder, opts.tint, RADIUS);
 }
 
+/// Missing-art placeholder with the theme accent wash (see placeholderTinted).
 pub fn placeholder(glyph: []const u8) void {
+    placeholderTinted(glyph, null, RADIUS);
+}
+
+/// Missing artwork: a soft gradient from the title tint (or accent_dim) down
+/// into bg_surface with a quiet kind glyph — never a flat black slab. Expands
+/// to fill its parent (a cover overlay or any fixed-size art box).
+pub fn placeholderTinted(glyph: []const u8, tint: ?Tint, corner_radius: f32) void {
+    const base = theme.colors.bg_surface;
+    const top = if (tint != null) base.lerp(components.tintAccent(tint), 0.42) else theme.colors.accent_dim;
+    // Stops only need to outlive this call (dvui dupes deferred gradients).
+    const stops = [_]dvui.Gradient.Stop{
+        .{ .color = top, .offset = 0 },
+        .{ .color = base, .offset = 1 },
+    };
+    var wash = dvui.box(@src(), .{}, .{
+        .expand = .both,
+        .background = true,
+        .color_fill = .{ .gradient = .{ .linear = .{ .stops = &stops, .angle_degrees = 90 } } },
+        .corners = dvui.CornerRect.all(corner_radius),
+        .padding = dvui.Rect.all(0),
+        .margin = dvui.Rect.all(0),
+    });
+    defer wash.deinit();
     dvui.icon(@src(), "cover", glyph, .{}, .{
-        .color_text = cc.wrap(theme.colors.accent_dim),
+        .color_text = cc.wrap(theme.colors.text_tertiary),
         .min_size_content = theme.iconSize(.xl),
         .max_size_content = dvui.Options.MaxSize.size(theme.iconSize(.xl)),
+        .gravity_x = 0.5,
+        .gravity_y = 0.5,
+    });
+}
+
+/// Watched scrim: dims the art beneath it (draw after `art`, before badges).
+pub fn dimArt(corner_radius: f32) void {
+    var scrim = dvui.box(@src(), .{}, .{
+        .expand = .both,
+        .background = true,
+        .color_fill = cc.wrap(theme.colors.bg_deep.opacity(0.55)),
+        .corners = dvui.CornerRect.all(corner_radius),
+        .padding = dvui.Rect.all(0),
+        .margin = dvui.Rect.all(0),
+    });
+    scrim.deinit();
+}
+
+/// Hover affordance: a centred glass disc with a play glyph. Purely visual —
+/// the cover (or art box) underneath owns the click.
+pub fn hoverPlayGlyph() void {
+    var disc = dvui.box(@src(), .{}, .{
+        .gravity_x = 0.5,
+        .gravity_y = 0.5,
+        .background = true,
+        .color_fill = cc.wrap(theme.playerGlass(200)),
+        .corners = dvui.CornerRect.all(theme.radius.pill),
+        .padding = dvui.Rect.all(theme.spacing.sm + 2),
+    });
+    defer disc.deinit();
+    dvui.icon(@src(), "play", icons.tvg.lucide.play, .{ .fill_color = .{ .color = theme.colors.text_primary } }, .{
+        .color_text = cc.wrap(theme.colors.text_primary),
+        .min_size_content = theme.iconSize(.md),
+        .max_size_content = dvui.Options.MaxSize.size(theme.iconSize(.md)),
         .gravity_x = 0.5,
         .gravity_y = 0.5,
     });
@@ -265,28 +363,38 @@ pub fn ratingBadge(corner: Corner, rating: f32) void {
     });
 }
 
-/// Resume progress inside the cover's bottom edge. `fraction` is 0…1.
+/// Resume progress: a 3px bar flush with the cover's bottom edge (accent fill
+/// over a glass track). `fraction` is 0…1; `width` is the cover width.
 pub fn progress(width: f32, fraction: f64) void {
+    progressTinted(width, fraction, theme.colors.accent);
+}
+
+/// `progress` with an explicit fill (e.g. components.tintAccent(tint)).
+pub fn progressTinted(width: f32, fraction: f64, fill_color: dvui.Color) void {
     if (!std.math.isFinite(fraction) or fraction <= 0) return;
-    const inset: f32 = 6;
-    const track_w = @max(0, width - inset * 2);
+    const bar_h: f32 = 3;
+    const track_w = @max(0, width);
+    // Bottom corners follow the cover's rounding so the bar never pokes out.
+    const bottom: dvui.CornerRect = .{ .tl = .square, .tr = .square, .bl = .theme(RADIUS), .br = .theme(RADIUS) };
     var track = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .gravity_y = 1,
         .background = true,
         .color_fill = cc.wrap(theme.playerGlass(200)),
-        .corners = dvui.CornerRect.all(theme.radius.pill),
-        .min_size_content = .{ .w = track_w, .h = 4 },
-        .max_size_content = .{ .w = track_w, .h = 4 },
-        .margin = .{ .x = inset, .y = 0, .w = inset, .h = inset },
+        .corners = bottom,
+        .min_size_content = .{ .w = track_w, .h = bar_h },
+        .max_size_content = .{ .w = track_w, .h = bar_h },
+        .margin = dvui.Rect.all(0),
+        .padding = dvui.Rect.all(0),
     });
     defer track.deinit();
     const fill_w = track_w * @as(f32, @floatCast(std.math.clamp(fraction, 0, 1)));
     var fill = dvui.box(@src(), .{}, .{
         .background = true,
-        .color_fill = cc.wrap(theme.colors.accent),
-        .corners = dvui.CornerRect.all(theme.radius.pill),
-        .min_size_content = .{ .w = fill_w, .h = 4 },
-        .max_size_content = .{ .w = fill_w, .h = 4 },
+        .color_fill = cc.wrap(fill_color),
+        .corners = .{ .tl = .square, .tr = .square, .bl = .theme(RADIUS), .br = if (fraction >= 1) .theme(RADIUS) else .square },
+        .min_size_content = .{ .w = fill_w, .h = bar_h },
+        .max_size_content = .{ .w = fill_w, .h = bar_h },
+        .padding = dvui.Rect.all(0),
     });
     fill.deinit();
 }
@@ -295,6 +403,12 @@ pub fn progress(width: f32, fraction: f64) void {
 
 /// Clickable, top-aligned title (1 or 2 lines, ellipsized). Returns clicked.
 pub fn title(text: []const u8, lines: u8) bool {
+    return titleWithInk(text, lines, false);
+}
+
+// Kept directly under `title` so its layout contract (top/left aligned button
+// label) stays in that function's body for the source-level layout tests.
+fn titleWithInk(text: []const u8, lines: u8, watched: bool) bool {
     const font = theme.mediaTitleFont(text, titleFont());
     const width = parentWidth();
     var wrapped: [520]u8 = undefined;
@@ -306,7 +420,7 @@ pub fn title(text: []const u8, lines: u8) bool {
         .expand = .horizontal,
         .min_size_content = .{ .w = width - 4, .h = h },
         .max_size_content = .{ .w = width - 4, .h = h },
-        .color_text = cc.wrap(theme.colors.text_primary),
+        .color_text = cc.wrap(if (watched) theme.colors.text_tertiary else theme.colors.text_primary),
         .color_fill = cc.wrap(theme.transparent),
         .color_fill_hover = cc.wrap(theme.colors.bg_hover),
         .color_fill_press = cc.wrap(theme.colors.bg_elevated),
@@ -330,6 +444,11 @@ pub fn title(text: []const u8, lines: u8) bool {
     return clicked;
 }
 
+/// `title` in tertiary ink when `watched` (finished titles recede).
+pub fn titleInk(text: []const u8, lines: u8, watched: bool) bool {
+    return titleWithInk(text, lines, watched);
+}
+
 /// One muted meta line (publisher, artist, caption); ellipsized.
 pub fn meta(text: []const u8, id: usize, tone: enum { secondary, tertiary, success, accent }) void {
     _ = dvui.label(@src(), "{s}", .{text}, .{
@@ -351,26 +470,29 @@ pub fn meta(text: []const u8, id: usize, tone: enum { secondary, tertiary, succe
 /// The footer's single action row; add `rowText`, `spacer`, `iconAction`
 /// and `moreMenu` into it, then `deinit`.
 pub fn actionRow() *dvui.BoxWidget {
+    const row_h = pure.actionRowHeight(phone());
     return dvui.box(@src(), .{ .dir = .horizontal }, .{
         .expand = .horizontal,
-        .min_size_content = .{ .h = pure.ACTION_ROW_H - 4 },
-        .max_size_content = .{ .w = std.math.floatMax(f32), .h = pure.ACTION_ROW_H - 4 },
+        .min_size_content = .{ .h = row_h - 4 },
+        .max_size_content = .{ .w = std.math.floatMax(f32), .h = row_h - 4 },
         .padding = .{ .x = 2, .y = 4, .w = 0, .h = 0 },
     });
 }
 
 /// Muted text at the start of an action row, capped so actions keep room.
-pub fn rowText(text: []const u8, max_w: f32, tone: enum { secondary, success, accent }) void {
+pub fn rowText(text: []const u8, max_w: f32, tone: enum { secondary, tertiary, success, accent }) void {
     _ = dvui.label(@src(), "{s}", .{text}, .{
         .color_text = cc.wrap(switch (tone) {
             .secondary => theme.colors.text_secondary,
+            .tertiary => theme.colors.text_tertiary,
             .success => theme.colors.success,
             .accent => theme.colors.accent,
         }),
         .font = metaFont(),
         .gravity_y = 0.5,
         .padding = .{ .x = 0, .y = 0, .w = 2, .h = 0 },
-        .max_size_content = .{ .w = @max(0, max_w), .h = pure.ACTION_ROW_H },
+        // Phones: the reserved action room doubles with the 44pt targets.
+        .max_size_content = .{ .w = @max(0, pure.touchTextBudget(active_width, max_w, phone())), .h = pure.actionRowHeight(phone()) },
     });
 }
 
@@ -386,9 +508,9 @@ pub fn iconAction(src: std.builtin.SourceLocation, icon: []const u8, label: []co
         .id_extra = id,
         .data_out = &wd,
         .gravity_y = 0.5,
-        .min_size_content = .{ .w = 14, .h = 14 },
-        .max_size_content = .{ .w = 14, .h = 14 },
-        .padding = dvui.Rect.all(4),
+        .min_size_content = .{ .w = pure.ACTION_ICON, .h = pure.ACTION_ICON },
+        .max_size_content = .{ .w = pure.ACTION_ICON, .h = pure.ACTION_ICON },
+        .padding = dvui.Rect.all(pure.actionPad(phone())),
         .margin = dvui.Rect.all(0),
         .border = dvui.Rect.all(0),
         .corners = dvui.CornerRect.all(4),
@@ -417,9 +539,9 @@ pub fn moreMenu(id: usize) More {
     const menu = dvui.menu(@src(), .horizontal, .{ .id_extra = id, .gravity_y = 0.5 });
     const anchor = dvui.menuItemIcon(@src(), "More actions", icons.tvg.lucide.@"ellipsis-vertical", .{ .submenu = true }, .{
         .color_text = cc.wrap(theme.colors.text_secondary),
-        .min_size_content = .{ .w = 14, .h = 14 },
-        .max_size_content = .{ .w = 14, .h = 14 },
-        .padding = dvui.Rect.all(4),
+        .min_size_content = .{ .w = pure.ACTION_ICON, .h = pure.ACTION_ICON },
+        .max_size_content = .{ .w = pure.ACTION_ICON, .h = pure.ACTION_ICON },
+        .padding = dvui.Rect.all(pure.actionPad(phone())),
         .corners = dvui.CornerRect.all(4),
     });
     return .{ .menu = menu, .anchor = anchor };
@@ -512,6 +634,11 @@ pub const Card = struct {
     /// card surfaces (search results, release rails) have nothing to remove
     /// FROM, and a delete affordance there would be meaningless at best.
     removable: bool = false,
+
+    /// Finished title: art dimmed, title in tertiary ink. Opt-in.
+    watched: bool = false,
+    /// Title tint for the missing-art placeholder and progress fill.
+    tint: ?Tint = null,
 };
 
 /// Draw one card. `it` carries the poster's fetch/texture state and must be a
@@ -557,14 +684,16 @@ pub fn render(src: std.builtin.SourceLocation, id_extra: usize, it: *state.TmdbI
             art(null, .{
                 .loading = !it.poster_failed and card.poster_url.len > 0,
                 .placeholder = if (card.landscape) icons.tvg.lucide.clapperboard else icons.tvg.lucide.tv,
+                .tint = card.tint,
             });
         }
-        if (card.progress) |frac| progress(width, frac);
+        if (card.watched) dimArt(RADIUS);
+        if (card.progress) |frac| progressTinted(width, frac, components.tintAccent(card.tint));
         if (cover.end()) clicked = .open;
     }
 
     // ── Title + status line ──
-    if (title(card.title, 1)) clicked = .open;
+    if (titleInk(card.title, 1, card.watched)) clicked = .open;
     meta(card.subtitle, id_extra, if (card.subtitle_accent) .accent else .tertiary);
     if (card.progress != null and card.progress_label.len > 0) meta(card.progress_label, id_extra + 1, .tertiary);
 

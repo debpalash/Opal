@@ -797,8 +797,14 @@ fn renderTimeChip(idx: usize, tw: state.TmdbTimeWindow, label: []const u8) void 
 pub const POSTER_FOOTER: media_card.Footer = .{ .title_lines = 2, .action_row = true };
 const CARD_VMARGIN: f32 = media_card.pure.MARGIN;
 
+/// POSTER_FOOTER on desktop/tablet; phones get the compact two-line title +
+/// year footer (cover tap opens, long-press holds Details and the lists).
+fn posterFooter() media_card.Footer {
+    return media_card.cardFooter(POSTER_FOOTER);
+}
+
 fn cardFooterH() f32 {
-    return media_card.footerHeight(POSTER_FOOTER);
+    return media_card.footerHeight(posterFooter());
 }
 
 /// Shelves and the virtualized gallery must reserve the same card footprint.
@@ -917,17 +923,15 @@ fn renderGallery(items: *std.ArrayListUnmanaged(state.TmdbItem), show_load_more:
     // Use the actual scroll width, reserving both card margins in every
     // column. The user's size preference changes the density, but never
     // shrinks a footer below the space its actions need. On very wide pages
-    // keep the density between 6 and 8 columns (compact -> normal -> large).
+    // keep the density between 6 and 8 columns (compact -> normal -> large);
+    // phones always show three posters per row (browse_layout_pure).
     const rect_w = scroll.data().rect.w;
     const avail_w: f32 = @max(1, (if (rect_w > 1) rect_w else 900) - 8);
     const gutter: f32 = 2 * CARD_VMARGIN;
-    const target_w: f32 = @max(160, state.app.tmdb.card_w);
-    const column_cap: usize = @max(6, @min(8, @as(usize, @intFromFloat(1440.0 / target_w))));
-    // If two usable cards fit, don't turn a narrow window into one giant
-    // poster just because the preferred size is set to Large.
-    const min_cols: usize = if (avail_w >= 2 * (160 + gutter)) 2 else 1;
-    const cols: usize = @max(min_cols, @min(column_cap, @as(usize, @intFromFloat((avail_w + gutter) / (target_w + gutter)))));
-    const card_w: f32 = @max(1, (avail_w - @as(f32, @floatFromInt(cols)) * gutter) / @as(f32, @floatFromInt(cols)));
+    const layout = @import("../ui/browse_layout_pure.zig");
+    const grid = layout.posterGallery(layout.phoneGrid(@import("../core/platform_pure.zig").mobile, avail_w), avail_w, state.app.tmdb.card_w, gutter);
+    const cols: usize = grid.count;
+    const card_w: f32 = grid.card_w;
     const poster_h: f32 = card_w * 1.5;
 
     // Initial load with nothing to show yet → skeleton tiles instead of a
@@ -1148,11 +1152,12 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
 
     // min == max height (inside media_card.begin) → every card and row has the
     // same pitch, which the gallery's virtualization spacer math depends on.
+    const footer = posterFooter();
     var card = media_card.begin(@src(), .{
         .id = idx,
         .width = card_w,
         .cover_h = poster_h,
-        .footer = POSTER_FOOTER,
+        .footer = footer,
         .margin = CARD_VMARGIN,
         .focused = grid_focus != null and grid_focus.? == idx,
     });
@@ -1191,7 +1196,15 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
 
     // Keep the clickable title within its footer budget. Hover metadata and
     // Details still expose the complete title if it needs more lines.
-    if (media_card.title(title, POSTER_FOOTER.title_lines)) openOrSearch(item);
+    if (media_card.title(title, footer.title_lines)) openOrSearch(item);
+
+    // Phones: year on one quiet line; Details and the lists move to a
+    // long-press menu (a 44pt action row would not fit a 3-up poster).
+    if (!footer.action_row) {
+        media_card.meta(item.year[0..@min(item.year_len, item.year.len)], idx + 12000, .secondary);
+        renderPosterContextMenu(item, idx, card.outer.data().borderRectScale().r);
+        return;
+    }
 
     // Year, then one explicit Details action and a named,
     // keyboard-accessible action menu — all on one quiet row. The artwork's
@@ -1200,11 +1213,21 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
     defer row.deinit();
     media_card.rowText(item.year[0..@min(item.year_len, item.year.len)], card_w - 48, .secondary);
     media_card.spacer();
+    // Quiet at rest, lit on hover or while an action holds keyboard focus
+    // (tracked one frame behind) — same contract as the Live TV cards. Both
+    // actions always render, so they stay tab stops.
+    const card_id = card.outer.data().id;
+    const lit = card.hovered() or (dvui.dataGet(null, card_id, "focus_within", bool) orelse false);
+    const focus_mark = dvui.lastFocusedIdInFrame();
+    const actions_alpha = dvui.alpha(@import("catalog_card_pure.zig").actionAlpha(lit, false));
     if (media_card.iconAction(@src(), icons.tvg.lucide.info, "Details", idx + 11000, false)) {
         requestDetails(item);
     }
     if (@import("builtin").is_test and idx == 0) first_details_bounds_for_test = media_card.last_action_bounds_for_test;
     const more = media_card.moreMenu(idx + 7000);
+    // The popup draws at full opacity even after the pointer leaves the card.
+    dvui.alphaSet(actions_alpha);
+    dvui.dataSet(null, card_id, "focus_within", dvui.lastFocusedIdInFrameSince(focus_mark) != null);
     defer more.deinit();
     if (more.anchor) |rect| {
         var floating = dvui.floatingMenu(@src(), .{ .from = rect }, .{ .color_fill = .{ .color = theme.colors.bg_surface } });
@@ -1221,6 +1244,36 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
                 store.saveLists();
                 if (dvui.FloatingMenuWidget.currentGet()) |popup| popup.close();
             }
+        }
+    }
+}
+
+/// Long-press (touch) / right-click menu for compact phone poster cards: the
+/// same Details + list actions the desktop footer row carries.
+fn renderPosterContextMenu(item: *state.TmdbItem, idx: usize, rect: dvui.Rect.Physical) void {
+    const ctext = dvui.context(@src(), .{ .rect = rect }, .{ .id_extra = idx + 13000 });
+    defer ctext.deinit();
+    const point = ctext.activePoint() orelse return;
+    var floating = dvui.floatingMenu(@src(), .{ .from = dvui.Rect.Natural.fromPoint(point) }, .{
+        .id_extra = idx + 13000,
+        .color_fill = .{ .color = theme.colors.bg_surface },
+        .color_border = .{ .color = theme.colors.border_subtle },
+    });
+    defer floating.deinit();
+    const touch = media_card.pure.TOUCH_TARGET;
+    if (dvui.menuItemLabel(@src(), "Details", .{}, .{ .id_extra = idx * 4, .expand = .horizontal, .min_size_content = .{ .h = touch - 2 * theme.spacing.md }, .padding = dvui.Rect.all(theme.spacing.md), .color_text = .{ .color = theme.colors.text_primary } }) != null) {
+        requestDetails(item);
+        floating.close();
+    }
+    const lists = .{ &state.app.tmdb.favorites, &state.app.tmdb.watchlist, &state.app.tmdb.watching };
+    const add_labels = [_][]const u8{ "Add favorite", "Add to watchlist", "Mark watching" };
+    const remove_labels = [_][]const u8{ "Remove favorite", "Remove from watchlist", "Stop watching" };
+    inline for (lists, 0..) |list, i| {
+        const selected = store.isInList(list, item.id);
+        if (dvui.menuItemLabel(@src(), if (selected) remove_labels[i] else add_labels[i], .{}, .{ .id_extra = idx * 4 + i + 1, .expand = .horizontal, .min_size_content = .{ .h = touch - 2 * theme.spacing.md }, .padding = dvui.Rect.all(theme.spacing.md), .color_text = .{ .color = if (selected) theme.colors.accent else theme.colors.text_primary } }) != null) {
+            store.toggleList(list, item);
+            store.saveLists();
+            floating.close();
         }
     }
 }
@@ -3007,6 +3060,16 @@ fn tvCardPreview(text: []const u8, font: dvui.Font, width: f32, out: []u8) []con
     return out[0..written];
 }
 
+/// Show poster URL (absolute links pass through; TMDB paths get the w342 CDN
+/// size, crisp at the hero's 2x poster). Empty when the show has no poster.
+fn tvPosterUrl(buf: []u8) []const u8 {
+    const t = &state.app.tmdb;
+    const path = t.tv_poster_path[0..@min(t.tv_poster_path_len, t.tv_poster_path.len)];
+    if (std.mem.startsWith(u8, path, "https://") or std.mem.startsWith(u8, path, "http://")) return path;
+    if (path.len == 0) return "";
+    return std.fmt.bufPrint(buf, "https://image.tmdb.org/t/p/w342{s}", .{path}) catch "";
+}
+
 fn renderTvDetail() void {
     const t = &state.app.tmdb;
     const poster = @import("../core/poster.zig");
@@ -3015,24 +3078,28 @@ fn renderTvDetail() void {
     const parent_width = dvui.parentGet().data().contentRect().w;
     const live_width = @import("../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale);
     const layout = @import("../ui/tv_layout_pure.zig").calculate(if (parent_width > 1) parent_width else @max(1, live_width - 16));
+    // Artwork tint: the show's colour glows down from the top of the page
+    // (components.ambientFill). Requesting the texture drives the decode.
+    var tint_url_buf: [768]u8 = undefined;
+    const tint_url = tvPosterUrl(&tint_url_buf);
+    _ = @import("../ui/anime_images.zig").get(tint_url);
+    const show_tint = @import("../ui/anime_images.zig").tint(tint_url);
     // Full-bleed fixed shell. Only the episode catalogue below scrolls, so the
     // show identity, season switcher and primary actions remain available.
     var page = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .both,
         .background = true,
-        .color_fill = .{ .color = theme.colors.bg_deep },
+        .color_fill = shared_components.ambientFill(show_tint),
     });
     defer page.deinit();
 
     // ── Header: Back + show name ──
     {
+        // Hero, not a toolbar: no bar fill or rule — the ambient glow is the
+        // surface, the poster and title carry the hierarchy.
         var hdr = dvui.box(@src(), .{ .dir = .vertical }, .{
             .expand = .horizontal,
-            .padding = .{ .x = 16, .y = 12, .w = 16, .h = 10 },
-            .background = true,
-            .color_fill = .{ .color = theme.colors.bg_deep },
-            .color_border = .{ .color = theme.colors.border_subtle },
-            .border = .{ .x = 0, .y = 0, .w = 0, .h = 1 },
+            .padding = .{ .x = theme.spacing.lg, .y = theme.spacing.lg, .w = theme.spacing.xl, .h = theme.spacing.sm },
         });
         defer hdr.deinit();
 
@@ -3042,34 +3109,36 @@ fn renderTvDetail() void {
 
         go_back = shared_components.iconButton(@src(), icons.tvg.lucide.@"chevron-left", "Back to shows", false);
         {
-            const path = t.tv_poster_path[0..@min(t.tv_poster_path_len, t.tv_poster_path.len)];
-            var url_buf: [768]u8 = undefined;
-            const url = if (std.mem.startsWith(u8, path, "https://") or std.mem.startsWith(u8, path, "http://")) path else if (path.len > 0) std.fmt.bufPrint(&url_buf, "https://image.tmdb.org/t/p/w154{s}", .{path}) catch "" else "";
+            const url = tint_url;
+            const poster_size: dvui.Size = if (layout.stacked) .{ .w = 60, .h = 90 } else .{ .w = 88, .h = 132 };
             var cover = dvui.box(@src(), .{}, .{
-                .min_size_content = .{ .w = 40, .h = 60 },
-                .max_size_content = .{ .w = 40, .h = 60 },
+                .min_size_content = poster_size,
+                .max_size_content = .{ .w = poster_size.w, .h = poster_size.h },
                 .background = true,
                 .color_fill = .{ .color = theme.colors.bg_elevated },
-                .corners = dvui.CornerRect.all(5),
+                .corners = dvui.CornerRect.all(theme.radius.md),
+                .box_shadow = theme.elevation.md(),
+                .margin = .{ .x = theme.spacing.xs, .y = 0, .w = 0, .h = 0 },
                 .gravity_y = 0.5,
             });
             defer cover.deinit();
             if (@import("builtin").is_test) @import("tmdb_native_test.zig").headerArtwork(cover.data().borderRect());
             if (@import("../ui/anime_images.zig").get(url)) |texture| {
-                _ = dvui.image(@src(), .{ .source = .{ .texture = texture } }, .{ .expand = .ratio, .gravity_x = 0.5, .gravity_y = 0.5, .corners = dvui.CornerRect.all(5) });
+                _ = dvui.image(@src(), .{ .source = .{ .texture = texture } }, .{ .expand = .ratio, .gravity_x = 0.5, .gravity_y = 0.5, .corners = dvui.CornerRect.all(theme.radius.md) });
             } else {
                 _ = dvui.icon(@src(), "show", icons.tvg.lucide.tv, .{}, .{ .min_size_content = .{ .w = 22, .h = 22 }, .gravity_x = 0.5, .gravity_y = 0.5, .color_text = .{ .color = theme.colors.text_tertiary } });
             }
         }
         var identity = dvui.box(@src(), .{ .dir = .vertical }, .{
             .expand = .horizontal,
-            .padding = .{ .x = 12, .y = 0, .w = 12, .h = 0 },
+            .gravity_y = 0.5,
+            .padding = .{ .x = theme.spacing.lg, .y = 0, .w = theme.spacing.md, .h = 0 },
         });
 
         var tvn_buf: [128]u8 = undefined;
         // The name expands, so it eats the slack and pushes the status chips to
         // the right edge of the header.
-        const heading_font = dvui.themeGet().font_heading.withSize(if (layout.stacked) 22 else 28);
+        const heading_font = dvui.themeGet().font_heading.withSize(if (layout.stacked) theme.font_size.display else theme.font_size.hero);
         var show_title = dvui.textLayout(@src(), .{ .break_lines = false }, .{
             .background = false,
             .color_text = .{ .color = theme.colors.text_primary },
@@ -3084,9 +3153,9 @@ fn renderTvDetail() void {
         var next_buf: [96]u8 = undefined;
         if (@import("tvmaze.zig").nextLabel(t.tv_id, &next_buf)) |next_str| {
             tvWrappedText(@src(), next_str, .{
-                .font = dvui.themeGet().font_body.withSize(11.5),
+                .font = dvui.themeGet().font_body.withSize(theme.font_size.subtitle),
                 .color_text = .{ .color = theme.colors.text_secondary },
-                .padding = .{ .x = 0, .y = 3, .w = 0, .h = 0 },
+                .padding = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = 0 },
             });
         }
         identity.deinit();
@@ -3160,7 +3229,7 @@ fn renderTvDetail() void {
 
     var controls = dvui.box(@src(), .{ .dir = if (layout.width < 1000) .vertical else .horizontal }, .{
         .expand = .horizontal,
-        .padding = .{ .x = 8, .y = 6, .w = 8, .h = 4 },
+        .padding = .{ .x = theme.spacing.xs, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.md },
     });
     {
         var season_toolbar = dvui.box(@src(), .{ .dir = if (layout.stacked) .vertical else .horizontal }, .{
@@ -3290,8 +3359,9 @@ fn renderTvDetail() void {
             var res = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .background = true,
                 .color_fill = .{ .color = if (play_busy) theme.colors.bg_elevated else theme.colors.accent },
-                .corners = theme.dims.rad_sm,
-                .padding = .{ .x = 12, .y = 5, .w = 14, .h = 5 },
+                .corners = theme.dims.rad_md,
+                .box_shadow = if (play_busy) null else theme.elevation.sm(),
+                .padding = .{ .x = theme.spacing.lg, .y = theme.spacing.sm, .w = theme.spacing.lg + 2, .h = theme.spacing.sm },
                 .margin = .{ .x = 0, .y = 0, .w = if (layout.stacked) 0 else 12, .h = if (layout.stacked) 6 else 0 },
                 .gravity_y = if (layout.stacked) 0 else 0.5,
             });
@@ -3299,6 +3369,7 @@ fn renderTvDetail() void {
             if (@import("builtin").is_test) @import("tmdb_native_test.zig").action(0, res.data().borderRect());
             var res_hover = false;
             const res_clicked = dvui.clicked(res.data(), .{ .hovered = &res_hover });
+            if (res_hover and !play_busy) res.data().options.color_fill = .{ .color = theme.colors.accent_hover };
             res.drawBackground();
             if (play_busy) {
                 dvui.spinner(@src(), .{
@@ -3317,6 +3388,7 @@ fn renderTvDetail() void {
             }
             _ = dvui.label(@src(), "{s}", .{act.label}, .{
                 .color_text = .{ .color = if (play_busy) theme.colors.text_secondary else theme.colors.text_on_accent },
+                .font = dvui.themeGet().font_heading.withSize(theme.font_size.subtitle),
                 .gravity_y = 0.5,
             });
             if (res_clicked and act.clickable) {
@@ -3345,8 +3417,8 @@ fn renderTvDetail() void {
                 // action, and two accent buttons side by side read as a choice
                 // between equals when it isn't one.
                 .color_fill = .{ .color = theme.colors.bg_elevated },
-                .corners = theme.dims.rad_sm,
-                .padding = .{ .x = 12, .y = 5, .w = 14, .h = 5 },
+                .corners = theme.dims.rad_md,
+                .padding = .{ .x = theme.spacing.lg, .y = theme.spacing.sm, .w = theme.spacing.lg + 2, .h = theme.spacing.sm },
                 .margin = .{ .x = 0, .y = 0, .w = if (layout.stacked) 0 else 12, .h = if (layout.stacked) 6 else 0 },
                 .gravity_y = if (layout.stacked) 0 else 0.5,
             });
@@ -3380,6 +3452,7 @@ fn renderTvDetail() void {
                 // Watched fades; unwatched stays primary so the new drop is what
                 // catches the eye.
                 .color_text = .{ .color = if (latest_watched or play_busy) theme.colors.text_secondary else theme.colors.text_primary },
+                .font = dvui.themeGet().font_body.withSize(theme.font_size.subtitle),
                 .gravity_y = 0.5,
             });
             if (lat_clicked and lat_act.clickable) {
@@ -3420,7 +3493,9 @@ fn renderTvDetail() void {
         var track = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .expand = .horizontal,
             .background = true,
-            .color_fill = .{ .color = theme.colors.bg_elevated },
+            .color_fill = .{ .color = theme.colors.border_subtle },
+            .corners = dvui.CornerRect.all(theme.radius.pill),
+            .margin = .{ .x = theme.spacing.lg, .y = 0, .w = theme.spacing.xl, .h = 0 },
             .min_size_content = .{ .w = 0, .h = 3 },
             .max_size_content = .{ .w = std.math.floatMax(f32), .h = 3 },
         });
@@ -3428,6 +3503,7 @@ fn renderTvDetail() void {
         var fill = dvui.box(@src(), .{}, .{
             .background = true,
             .color_fill = .{ .color = theme.colors.accent },
+            .corners = dvui.CornerRect.all(theme.radius.pill),
             .min_size_content = .{ .w = frac * track_w, .h = 3 },
             .max_size_content = .{ .w = frac * track_w, .h = 3 },
         });
@@ -3446,14 +3522,13 @@ fn renderTvDetail() void {
         .vertical_bar = .auto_overlay,
     }, .{
         .expand = .both,
-        .background = true,
-        .color_fill = .{ .color = theme.colors.bg_deep },
+        .background = false,
     });
     defer episode_scroll.deinit();
 
     var episode_catalog = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
-        .padding = .{ .x = 12, .y = 16, .w = 12, .h = 16 },
+        .padding = .{ .x = theme.spacing.lg, .y = theme.spacing.lg, .w = theme.spacing.lg, .h = theme.spacing.xl },
     });
     defer episode_catalog.deinit();
 
@@ -3499,9 +3574,9 @@ fn renderTvDetail() void {
     const aired_frontier = detailUiSnapshot().library.last_aired;
     var episode_row: ?*dvui.BoxWidget = null;
 
-    const title_font = dvui.themeGet().font_heading.withSize(16);
-    const body_font = dvui.themeGet().font_body.withSize(13);
-    const meta_font = dvui.themeGet().font_body.withSize(11.5);
+    const title_font = dvui.themeGet().font_heading.withSize(theme.font_size.title);
+    const body_font = dvui.themeGet().font_body.withSize(theme.font_size.subtitle);
+    const meta_font = dvui.themeGet().font_body.withSize(theme.font_size.body);
     const info_height = title_font.lineHeight() * 2 + body_font.lineHeight() * 2 + meta_font.lineHeight() + 64;
     const episode_card_h = layout.thumbnail_height + info_height;
     const episode_gap: f32 = 12;
@@ -3553,7 +3628,9 @@ fn renderTvDetail() void {
             .id_extra = ei + 40000,
             .background = true,
             .color_fill = .{ .color = card_fill },
-            .color_border = .{ .color = if (is_next and playable) theme.colors.accent_dim else theme.colors.border_subtle },
+            // Quiet at rest: only the Up next card carries a ring. The 1px
+            // border stays (transparent) so card geometry is unchanged.
+            .color_border = .{ .color = if (is_next and playable) theme.colors.accent_dim else theme.transparent },
             .border = dvui.Rect.all(1),
             .corners = dvui.CornerRect.all(12),
             .padding = dvui.Rect.all(0),
@@ -3562,15 +3639,25 @@ fn renderTvDetail() void {
             .max_size_content = .{ .w = layout.card_width, .h = episode_card_h },
         });
 
+        // Hover is read from last frame's card rect, so the utility actions
+        // can stay hidden at rest and appear under the pointer.
+        const card_hovered = ecard.data().borderRectScale().r.contains(dvui.currentWindow().mouse_pt);
+
         // ── Artwork ──
         {
             const thumb_w = layout.thumbnail_width;
             const thumb_h = layout.thumbnail_height;
+            // Missing stills get the show's colour instead of a flat slab.
+            const glow = shared_components.tintAccent(show_tint);
+            const placeholder_stops = [_]dvui.Gradient.Stop{
+                .{ .color = glow.opacity(0.35), .offset = 0 },
+                .{ .color = theme.colors.bg_elevated, .offset = 1 },
+            };
             var still_box = dvui.overlay(@src(), .{
                 .id_extra = ei + 42000,
                 .corners = .{ .tl = .theme(11), .tr = .theme(11), .br = .theme(0), .bl = .theme(0) },
                 .background = true,
-                .color_fill = .{ .color = theme.colors.bg_elevated },
+                .color_fill = if (e.still_tex == null) .{ .gradient = .{ .linear = .{ .stops = &placeholder_stops, .angle_degrees = 135 } } } else .{ .color = theme.colors.bg_elevated },
                 .min_size_content = .{ .w = thumb_w, .h = thumb_h },
                 .max_size_content = .{ .w = thumb_w, .h = thumb_h },
                 .gravity_x = 0.5,
@@ -3594,15 +3681,13 @@ fn renderTvDetail() void {
                     shared_components.coverSkeleton(@src(), ei + 42150, 11);
                 }
                 // Stable image geometry also applies to upcoming episodes.
-                var ep_num_buf: [8]u8 = undefined;
-                const ep_num_str = std.fmt.bufPrint(&ep_num_buf, "{d}", .{e.episode_number}) catch "";
-                _ = dvui.label(@src(), "{s}", .{ep_num_str}, .{
+                _ = dvui.icon(@src(), "No still", icons.tvg.lucide.clapperboard, .{}, .{
                     .id_extra = ei + 42200,
-                    .color_text = .{ .color = theme.colors.text_secondary },
+                    .color_text = .{ .color = theme.colors.text_tertiary },
                     .gravity_x = 0.5,
                     .gravity_y = 0.5,
-                    .expand = .none,
-                    .font = dvui.themeGet().font_heading,
+                    .min_size_content = theme.iconSize(.lg),
+                    .max_size_content = .{ .w = 24, .h = 24 },
                 });
                 // Start the fetch if available and not yet tried
                 if (still_box.data().visible() and !e.still_attempted and e.still_path_len > 0) {
@@ -3610,6 +3695,16 @@ fn renderTvDetail() void {
                 }
             }
 
+            if (is_watched and !card_hovered) {
+                var watched_scrim = dvui.box(@src(), .{}, .{
+                    .id_extra = ei + 42300,
+                    .expand = .both,
+                    .background = true,
+                    .color_fill = .{ .color = theme.colors.bg_deep.opacity(0.5) },
+                    .corners = .{ .tl = .theme(11), .tr = .theme(11), .br = .theme(0), .bl = .theme(0) },
+                });
+                watched_scrim.deinit();
+            }
             if (playable) {
                 var hovered = false;
                 if (dvui.clicked(still_box.data(), .{ .hovered = &hovered })) playTvEpisode(e.episode_number);
@@ -3664,7 +3759,7 @@ fn renderTvDetail() void {
                     _ = dvui.label(@src(), "{s}", .{en_str}, .{
                         .id_extra = ei + 43110,
                         .font = meta_font,
-                        .color_text = .{ .color = if (is_next) theme.colors.accent else theme.colors.text_secondary },
+                        .color_text = .{ .color = if (is_next) theme.colors.accent else theme.colors.text_tertiary },
                         .gravity_y = 0.5,
                         .padding = .{ .x = 0, .y = 0, .w = 8, .h = 0 },
                     });
@@ -3702,11 +3797,15 @@ fn renderTvDetail() void {
 
                 var utility_spacer = dvui.box(@src(), .{}, .{ .expand = .horizontal });
                 utility_spacer.deinit();
+                // Quiet at rest, lit on hover. Buttons always render so they
+                // stay keyboard tab stops; only their emphasis changes.
+                const lit = card_hovered;
                 if (playable) {
                     if (dvui.buttonIcon(@src(), "Play episode", icons.tvg.lucide.play, .{}, .{}, .{
                         .id_extra = ei + 43130,
-                        .color_fill = .{ .color = theme.colors.accent_dim },
-                        .color_text = .{ .color = theme.colors.accent },
+                        .color_fill = .{ .color = if (lit) theme.colors.accent_dim else theme.transparent },
+                        .color_fill_hover = .{ .color = theme.colors.accent_dim },
+                        .color_text = .{ .color = if (lit) theme.colors.accent else theme.colors.text_tertiary },
                         .corners = dvui.CornerRect.all(theme.radius.pill),
                         .padding = dvui.Rect.all(4),
                         .margin = .{ .x = 6, .y = 0, .w = 0, .h = 0 },
@@ -3716,8 +3815,9 @@ fn renderTvDetail() void {
 
                     if (dvui.buttonIcon(@src(), if (is_watched) "Mark unwatched" else "Mark watched", if (is_watched) icons.tvg.lucide.@"circle-check-big" else icons.tvg.lucide.circle, .{}, .{}, .{
                         .id_extra = ei + 43140,
-                        .color_fill = .{ .color = if (is_watched) theme.colors.success else theme.transparent },
-                        .color_text = .{ .color = if (is_watched) dvui.Color.white else theme.colors.text_secondary },
+                        .color_fill = .{ .color = theme.transparent },
+                        .color_fill_hover = .{ .color = theme.colors.bg_hover },
+                        .color_text = .{ .color = if (is_watched) theme.colors.success else if (lit) theme.colors.text_secondary else theme.colors.text_tertiary },
                         .corners = dvui.CornerRect.all(theme.radius.pill),
                         .padding = dvui.Rect.all(4),
                         .margin = .{ .x = 4, .y = 0, .w = 0, .h = 0 },

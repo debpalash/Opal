@@ -428,6 +428,9 @@ pub const MediaPlayer = struct {
     /// callback; the general wakeup callback uses this stamp to avoid waking
     /// the UI a second time for work the frame publication already drives.
     last_frame_publish_ms: std.atomic.Value(i64),
+    /// Frames published by the render worker (wrapping). core/power.zig
+    /// derives the video rate from it to pace the iOS display link.
+    published_frames: std.atomic.Value(u32),
     /// Generic client events drive audio-only and paused playback. Cap those
     /// wakeups at 30 Hz so high-frequency `time-pos` observations cannot turn
     /// an audio stream into a display-rate full UI redraw loop.
@@ -1027,6 +1030,7 @@ pub const MediaPlayer = struct {
         self.render_wake = .unset;
         self.frame_mutex = .{};
         self.last_frame_publish_ms = std.atomic.Value(i64).init(0);
+        self.published_frames = std.atomic.Value(u32).init(0);
         self.last_client_wake_ms = std.atomic.Value(i64).init(0);
         self.frame_ready = false;
         self.frame_w = 0;
@@ -1491,6 +1495,7 @@ pub const MediaPlayer = struct {
             if (target.current.gen == set.gen) target.slots.publish();
             self.frame_mutex.unlock();
             self.last_frame_publish_ms.store(@import("../core/io_global.zig").monotonicMilliTimestamp(), .release);
+            _ = self.published_frames.fetchAdd(1, .release);
             wakeDvuiFromMpv();
             if (open_trigger_ns != 0) openFirstFrame();
         }
@@ -1582,6 +1587,7 @@ pub const MediaPlayer = struct {
                 @import("../core/io_global.zig").monotonicMilliTimestamp(),
                 .release,
             );
+            _ = self.published_frames.fetchAdd(1, .release);
             // Wake the UI immediately after publication. Timing persistence is
             // deliberately asynchronous; diagnostics must never delay the frame
             // they are measuring.

@@ -96,13 +96,14 @@ pub fn render() void {
         cards_gen = gen;
     }
 
+    // Premium pass: the page stage shows through (no surface slab); the
+    // cards carry the only fill. Gutter = spacing.xl.
     var scroll = dvui.scrollArea(@src(), .{}, .{
         .expand = .both,
-        .background = true,
-        .color_fill = .{ .color = theme.colors.bg_surface },
+        .background = false,
     });
     defer scroll.deinit();
-    var col = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = dvui.Rect.all(theme.spacing.md) });
+    var col = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .{ .x = theme.spacing.xl, .y = theme.spacing.md, .w = theme.spacing.xl, .h = theme.spacing.xl } });
     defer col.deinit();
 
     renderSource();
@@ -185,23 +186,33 @@ fn renderNowNext() void {
     var grid = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal });
     defer grid.deinit();
     for (cards[0..card_count], 0..) |*ch, i| {
+        // Quiet card (rule 3): bg_surface at rest, no border; hover lifts to
+        // bg_hover + elevation.sm. Programme title is the primary ink; the
+        // channel name is the meta line; accent only on the progress bar.
         var card = dvui.box(@src(), .{ .dir = .vertical }, .{
             .id_extra = i,
             .min_size_content = .{ .w = 260, .h = 0 },
             .max_size_content = .{ .w = 260, .h = std.math.floatMax(f32) },
             .background = true,
-            .color_fill = .{ .color = theme.colors.bg_elevated },
+            .color_fill = .{ .color = theme.colors.bg_surface },
             .corners = theme.dims.rad_md,
-            .padding = dvui.Rect.all(theme.spacing.sm),
-            .margin = dvui.Rect.all(theme.spacing.xs),
+            .padding = .{ .x = theme.spacing.md, .y = theme.spacing.sm, .w = theme.spacing.sm, .h = theme.spacing.md },
+            .margin = dvui.Rect.all(theme.spacing.md / 2),
         });
         defer card.deinit();
+        if (card.data().borderRectScale().r.contains(dvui.currentWindow().mouse_pt)) {
+            card.data().options.color_fill = .{ .color = theme.colors.bg_hover };
+            card.data().options.box_shadow = theme.elevation.sm();
+            // dvui.box already painted the rest fill; repaint with the lift
+            // (same pattern as shell.navRowInteract).
+            card.drawBackground();
+        }
 
         const name = ch.name[0..@min(ch.name_len, ch.name.len)];
         {
             var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
             defer head.deinit();
-            label(name, 1000 + i, theme.colors.text_primary);
+            label(name, 1000 + i, theme.colors.text_secondary);
             const url = ch.url[0..@min(ch.url_len, ch.url.len)];
             if (@import("../services/iptv.zig").channelHealth(url) == .dead) components.statusPill("Offline", .err);
             _ = dvui.spacer(@src(), .{ .expand = .horizontal });
@@ -217,16 +228,42 @@ fn renderNowNext() void {
             var b: [8]u8 = undefined;
             var buf: [200]u8 = undefined;
             const t = std.fmt.bufPrint(&buf, "{s}-{s}  {s}", .{ epg.clock(slot.start, &a), epg.clock(slot.stop, &b), slot.titleSlice() }) catch slot.titleSlice();
-            label(t, 3000 + i, theme.colors.accent);
-            components.ProgressBar(@src(), epg_pure.progress(slot.start, slot.stop, now), "", 4000 + i);
+            label(t, 3000 + i, theme.colors.text_primary);
+            slimProgress(epg_pure.progress(slot.start, slot.stop, now), 4000 + i);
         }
         if (info.?.next) |slot| {
             var a: [24]u8 = undefined;
             var buf: [200]u8 = undefined;
             const t = std.fmt.bufPrint(&buf, "Next {s}  {s}", .{ epg.dayClock(slot.start, now, &a), slot.titleSlice() }) catch slot.titleSlice();
-            label(t, 5000 + i, theme.colors.text_secondary);
+            label(t, 5000 + i, theme.colors.text_tertiary);
         }
     }
+}
+
+/// 3px accent progress on a quiet track (rule 3) — replaces the 8px
+/// ProgressBar slab that out-weighed the programme title.
+fn slimProgress(fraction: f32, id: usize) void {
+    var track = dvui.box(@src(), .{}, .{
+        .id_extra = id,
+        .expand = .horizontal,
+        .background = true,
+        .color_fill = .{ .color = theme.colors.border_subtle },
+        .corners = dvui.CornerRect.all(theme.radius.pill),
+        .min_size_content = .{ .w = 0, .h = 3 },
+        .max_size_content = .{ .w = std.math.floatMax(f32), .h = 3 },
+        .margin = .{ .x = 2, .y = theme.spacing.xs, .w = 2, .h = theme.spacing.xs },
+    });
+    defer track.deinit();
+    const w = track.data().contentRect().w * std.math.clamp(fraction, 0.0, 1.0);
+    var fill = dvui.box(@src(), .{}, .{
+        .id_extra = id,
+        .background = true,
+        .color_fill = .{ .color = theme.colors.accent },
+        .corners = dvui.CornerRect.all(theme.radius.pill),
+        .min_size_content = .{ .w = w, .h = 3 },
+        .max_size_content = .{ .w = w, .h = 3 },
+    });
+    fill.deinit();
 }
 
 fn renderSearch() void {

@@ -33,13 +33,37 @@ pub const Footer = struct {
     action_row: bool = false,
 };
 
-/// Line heights of the live title/meta fonts (they follow UI scale/theme).
-pub const Metrics = struct { title_line: f32, meta_line: f32 };
+/// Line heights of the live title/meta fonts (they follow UI scale/theme), and
+/// the action-row height (`actionRowHeight`: taller on phones).
+pub const Metrics = struct { title_line: f32, meta_line: f32, action_row: f32 = ACTION_ROW_H };
+
+// ── Card actions: 14pt icon in a 22pt hit box on desktop; on phones the same
+// icon sits in a 44pt touch target (Apple HIG; = mobile_layout_pure.MIN_TOUCH).
+pub const ACTION_ICON: f32 = 14;
+pub const ACTION_PAD: f32 = 4;
+pub const TOUCH_TARGET: f32 = 44;
+pub fn actionPad(touch: bool) f32 {
+    return if (touch) (TOUCH_TARGET - ACTION_ICON) / 2 else ACTION_PAD;
+}
+pub fn actionWidth(touch: bool) f32 {
+    return ACTION_ICON + 2 * actionPad(touch);
+}
+/// Action row = one action plus the 4pt gap above it.
+pub fn actionRowHeight(touch: bool) f32 {
+    return actionWidth(touch) + (ACTION_ROW_H - actionWidth(false));
+}
+/// Row-text budgets are written as `card_w - <room for desktop actions>`;
+/// on phones the same actions are twice as wide, so the reserved room scales.
+pub fn touchTextBudget(card_w: f32, max_w: f32, touch: bool) f32 {
+    if (!touch) return max_w;
+    const reserved = @max(0, card_w - max_w);
+    return @max(0, card_w - reserved * actionWidth(true) / actionWidth(false));
+}
 
 pub fn footerHeight(footer: Footer, metrics: Metrics) f32 {
     const title = metrics.title_line * @as(f32, @floatFromInt(footer.title_lines));
     const meta = metrics.meta_line * @as(f32, @floatFromInt(footer.meta_lines));
-    const row: f32 = if (footer.action_row) ACTION_ROW_H else 0;
+    const row: f32 = if (footer.action_row) metrics.action_row else 0;
     return @ceil(TITLE_GAP + title + meta + row + SLACK);
 }
 
@@ -77,6 +101,22 @@ test "footer fits every requested line plus the action row (clipped-footer regre
     const square = footerHeight(.{ .title_lines = 1, .meta_lines = 1 }, m);
     try std.testing.expect(square >= TITLE_GAP + 15.2 + 12.6);
     try std.testing.expect(square < poster);
+}
+
+test "phone card actions meet the 44pt touch target and the footer reserves them" {
+    try std.testing.expect(actionWidth(true) >= TOUCH_TARGET);
+    try std.testing.expectEqual(ACTION_ROW_H, actionRowHeight(false));
+    try std.testing.expectEqual(@as(f32, 22), actionWidth(false));
+    try std.testing.expect(actionRowHeight(true) >= TOUCH_TARGET);
+    const footer: Footer = .{ .title_lines = 2, .action_row = true };
+    const desk = footerHeight(footer, .{ .title_line = 15, .meta_line = 13 });
+    const touch = footerHeight(footer, .{ .title_line = 15, .meta_line = 13, .action_row = actionRowHeight(true) });
+    try std.testing.expect(touch >= TITLE_GAP + 30 + TOUCH_TARGET);
+    try std.testing.expectEqual(desk, footerHeight(footer, .{ .title_line = 15, .meta_line = 13 }));
+    // A budget that left room for two desktop actions leaves room for two touch ones.
+    try std.testing.expectEqual(@as(f32, 120 - 48), touchTextBudget(120, 120 - 48, false));
+    try std.testing.expectEqual(@as(f32, 120 - 96), touchTextBudget(120, 120 - 48, true));
+    try std.testing.expectEqual(@as(f32, 0), touchTextBudget(60, 0, true));
 }
 
 test "row pitch includes both margins" {

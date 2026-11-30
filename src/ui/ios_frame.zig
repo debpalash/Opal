@@ -10,6 +10,7 @@ const icons = @import("icons").tvg.lucide;
 const io = @import("../core/io_global.zig");
 const layout = @import("mobile_layout_pure.zig");
 const host = @import("../mobile/host.zig");
+const power = @import("../core/power.zig");
 var first_frame = true;
 
 pub fn init() void {
@@ -43,6 +44,7 @@ pub fn frame() !dvui.App.Result {
         // presses); counting them as activity kept the player chrome up forever
         // on touch devices. Only real input (press/release/motion/wheel) counts.
         if (me.action == .position or me.action == .focus) continue;
+        power.noteInput(io.monotonicMilliTimestamp());
         const now = io.milliTimestamp();
         if (state.app.router.current == .player and me.button.pointer() and (me.action == .press or me.action == .release)) {
             const in_chrome = @import("footer.zig").mouseInControlPanel(me.p) or @import("shell.zig").mouseInPlayerTopChrome(me.p);
@@ -59,6 +61,9 @@ pub fn frame() !dvui.App.Result {
         state.app.last_mouse_move_ms = now;
     }
     @import("../app_services.zig").tickPlayback();
+    // Re-evaluate with this frame's input so a touch lifts the display link
+    // to 60 Hz on the next tick (tickEarly ran before events were seen).
+    host.setFrameRate(power.update().frames);
     if (comptime host.ui_test_supported) if (host.uiTest()) @import("ios_uitest.zig").tick();
     @import("../core/config.zig").saveIfDirty();
     if (host.takeBack()) handleBack();
@@ -80,6 +85,8 @@ pub fn frame() !dvui.App.Result {
         // row (shell.cutout_band) instead of sitting empty.
         const shell = @import("shell.zig");
         shell.cutout_band = edges.top;
+        // Phones: the bottom tab bar's fill runs under the home indicator.
+        shell.safe_bottom = safe.bottom;
         shell.host_insets = .{ .top = 0, .bottom = edges.bottom, .left = edges.left, .right = edges.right };
         var root = dvui.box(@src(), .{ .dir = .vertical }, .{
             .expand = .both,
@@ -113,6 +120,8 @@ fn handleBack() void {
         @import("footer.zig").closePickers();
         return;
     }
+    // ...and an open Browse/More hub (phone tab bar).
+    if (@import("shell.zig").closePhoneHub()) return;
     switch (@import("../mobile/android_pure.zig").backAction(r.current == .player, r.canGoBack())) {
         .leave_player => r.leavePlayer(),
         .go_back => r.goBack(),

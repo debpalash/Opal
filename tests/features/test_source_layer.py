@@ -97,6 +97,28 @@ def test_touch_shell_layout():
     return ("fail", "; ".join(problems)) if problems else ("pass", "touch shell layout guards in place")
 
 
+@test("Phone shell: bottom tab bar replaces the rail, one top row, hubs, auto-hide", "Platforms")
+def test_phone_tab_bar():
+    shell = _src("src/ui/shell.zig")
+    pure = _src("src/ui/phone_nav_pure.zig")
+    frame = _src("src/ui/ios_frame.zig")
+    walk = _src("src/ui/ios_uitest.zig")
+    checks = {
+        "decisions are pure + tested": all(f in pure for f in ("pub fn usePhoneNav(", "pub fn activeTab(", "pub fn hubAfterTap(", "pub fn barVisible(")) and pure.count('test "') >= 5,
+        "phone gated on mobile builds": 'if (comptime !@import("../core/platform_pure.zig").mobile) return false;' in shell
+            and "phone_nav.usePhoneNav(true, r.w, r.h)" in shell,
+        "rail dropped on phones": "if (phone or (!base_layout.expanded and !rail_auto.visible))" in shell,
+        "tab bar routed through pure": "phone_nav.barVisible(" in shell and "phone_nav.activeTab(" in shell and "phone_nav.hubAfterTap(" in shell,
+        "bar reuses rail auto-hide state": ".scroll_visible = rail_auto.visible" in shell and "phone_nav.revealsBar(" in shell,
+        "one top row on phones": "const in_band = cutout_band > 0 and !phone;" in shell and "if (!in_band and !phone) renderBrandAndToggle(" in shell,
+        "bar clears the home indicator": "shell.safe_bottom = safe.bottom;" in frame and "phone_nav.bottomPad(safe_bottom)" in shell,
+        "Back closes a hub first": "closePhoneHub()" in frame,
+        "UI walk taps the tab bar": '"tab_library"' in walk and '"browse_hub"' in walk and "phoneTabBounds(" in walk,
+    }
+    bad = [k for k, v in checks.items() if not v]
+    return ("fail", "missing: " + ", ".join(bad)) if bad else ("pass", "phone tab bar, hubs and single top row wired")
+
+
 @test("Re-opening a magnet already in the session plays it instead of failing", "Torrent")
 def test_magnet_reopen_reuses_transfer():
     cpp = _src("src/torrent_wrapper.cpp")

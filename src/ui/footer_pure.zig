@@ -266,6 +266,46 @@ pub const BREAK_CHIPS: f32 = 800; // aspect, audio-device, sub-lang, uni-lang
 pub const BREAK_BADGES: f32 = 520; // chapters, find-subtitles, torrent files
 pub const BREAK_SKIP: f32 = 1100; // narrow cells move skips, picture and fullscreen into More
 
+/// More drop-up height for `content_h` of measured rows plus its title: fits
+/// the content (a fixed 420 left a dead band and covered the scrub row's
+/// clock), clamped so a long torrent/peer list scrolls instead of running
+/// off-screen.
+pub fn moreMenuHeight(content_h: f32) f32 {
+    const title: f32 = 44;
+    const padding: f32 = 12;
+    if (!std.math.isFinite(content_h)) return 420;
+    return std.math.clamp(title + content_h + padding, 120, 420);
+}
+
+test "moreMenuHeight fits measured content and clamps both ends" {
+    try std.testing.expectEqual(@as(f32, 120), moreMenuHeight(0));
+    try std.testing.expectEqual(@as(f32, 156), moreMenuHeight(100));
+    try std.testing.expectEqual(@as(f32, 420), moreMenuHeight(2000));
+    try std.testing.expectEqual(@as(f32, 420), moreMenuHeight(std.math.nan(f32)));
+}
+
+/// Plain rect so the anchor math stays dvui-free and unit-testable.
+pub const Rect = struct { x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0 };
+
+/// Grow a bar-chip anchor upward to the scrub row's top so a drop-up placed
+/// "above the anchor" clears the clocks. Ignored when the scrub row is not
+/// directly above the chip (mobile, or a stale rect from another layout).
+pub fn anchorAboveScrub(anchor: Rect, scrub_top: ?f32) Rect {
+    const top = scrub_top orelse return anchor;
+    if (!(top < anchor.y) or anchor.y - top > 80) return anchor;
+    return .{ .x = anchor.x, .y = top, .w = anchor.w, .h = anchor.y + anchor.h - top };
+}
+
+test "anchorAboveScrub lifts the anchor over the clock row (More covering 1:01:05 regression)" {
+    const chip: Rect = .{ .x = 1390, .y = 880, .w = 30, .h = 30 };
+    const lifted = anchorAboveScrub(chip, 850);
+    try std.testing.expectEqual(@as(f32, 850), lifted.y);
+    try std.testing.expectEqual(@as(f32, 60), lifted.h);
+    try std.testing.expectEqual(chip, anchorAboveScrub(chip, null));
+    try std.testing.expectEqual(chip, anchorAboveScrub(chip, 900)); // below: ignore
+    try std.testing.expectEqual(chip, anchorAboveScrub(chip, 500)); // far: stale
+}
+
 pub fn barLayout(width: f32) BarLayout {
     return .{
         .volume_slider = width >= BREAK_VOLUME,

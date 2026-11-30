@@ -14,6 +14,8 @@ const Slot = struct {
     w: u32 = 0,
     h: u32 = 0,
     texture: ?dvui.Texture = null,
+    /// Ambient tint sampled from the decoded pixels just before upload.
+    tint: ?@import("../core/artwork_tint_pure.zig").Rgb = null,
 };
 var slots: [64]Slot = @splat(.{});
 var tick: u64 = 0;
@@ -65,8 +67,26 @@ fn request(url: []const u8, upload: bool) ?dvui.Texture {
         slot.attempted = slot.active;
         return null;
     }
-    if (upload) _ = poster.uploadIfReady(&slot.pixels, slot.w, slot.h, &slot.texture);
+    if (upload) {
+        // Sample the tint while the straight RGBA is still in hand — the
+        // upload frees it. Same torn-publish guard as uploadIfReady.
+        if (slot.tint == null and slot.texture == null) {
+            if (slot.pixels) |px| {
+                if (px.len == @as(usize, slot.w) * slot.h * 4) slot.tint = @import("../core/artwork_tint_pure.zig").ambientTint(px, slot.w, slot.h);
+            }
+        }
+        _ = poster.uploadIfReady(&slot.pixels, slot.w, slot.h, &slot.texture);
+    }
     return slot.texture;
+}
+
+/// Ambient tint of already-requested artwork (null until decoded). Pair with
+/// `get(url)` so the texture request drives the decode.
+pub fn tint(url: []const u8) ?@import("../core/artwork_tint_pure.zig").Rgb {
+    for (&slots) |*slot| {
+        if (std.mem.eql(u8, slot.url[0..slot.len], url)) return slot.tint;
+    }
+    return null;
 }
 /// After the worker barrier, on the UI thread before window destruction.
 pub fn deinit() void {
@@ -87,5 +107,13 @@ pub fn seedForTest(url: []const u8, texture: dvui.Texture) void {
         slot.attempted = true;
         slot.texture = texture;
         return;
+    }
+}
+
+/// Test-only: give seeded artwork a tint (seedForTest has no pixels to sample).
+pub fn seedTintForTest(url: []const u8, value: @import("../core/artwork_tint_pure.zig").Rgb) void {
+    if (!@import("builtin").is_test) @compileError("test only");
+    for (&slots) |*slot| {
+        if (std.mem.eql(u8, slot.url[0..slot.len], url)) slot.tint = value;
     }
 }

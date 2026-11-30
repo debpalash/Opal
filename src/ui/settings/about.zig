@@ -194,7 +194,7 @@ pub fn renderAboutTab() void {
         if (auto_check_before != state.app.auto_check_updates) state.markConfigDirty();
         if (update.has_update) {
             components.divider();
-            _ = dvui.label(@src(), "Opal v{s} is available", .{update.latestTag()}, .{ .color_text = .{ .color = theme.colors.accent } });
+            _ = dvui.label(@src(), "Opal v{s} is available", .{update.latestTag()}, .{ .color_text = .{ .color = theme.colors.text_primary } }); // the button below carries the accent
             if (components.actionButton(@src(), if (update.is_ready) "Update ready" else if (update.is_downloading) "Show download" else "View update", .primary, 2522)) updater.show();
         } else if (update.last_check_ts > 0 and !update.is_checking and update.last_error_len == 0) {
             components.bodyText(@src(), "Up to date", theme.colors.success);

@@ -45,6 +45,9 @@ var result: process.Failure = .none;
 
 pub fn beginGrid(y: f32) void {
     if (!state.app.channel_previews or state.app.settings_open or state.app.command_palette_open) return;
+    // Off on phones and whenever the device is saving power or hot (Low Power
+    // Mode, serious/critical thermal): each still is a separate stream decode.
+    if (!@import("../core/power.zig").previewsAllowed()) return;
     const window = state.app.dvui_win orelse return;
     const flags = sdl.SDL_GetWindowFlags(@ptrCast(window.backend.impl.window));
     if (flags & sdl.SDL_WINDOW_INPUT_FOCUS == 0 or flags & (sdl.SDL_WINDOW_MINIMIZED | sdl.SDL_WINDOW_HIDDEN) != 0) return;

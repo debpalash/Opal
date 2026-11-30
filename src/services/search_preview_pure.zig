@@ -3,6 +3,20 @@ const std = @import("std");
 
 pub const Kind = enum { movie, tv };
 pub const Status = enum { idle, loading, ready, unavailable, failed, starting, playing, ended };
+
+/// Whether the hero shows a trailer status line. Idle and the in-flight
+/// lookup stay silent — "Checking official trailers…" under every hero was
+/// noise for a background probe the user never asked for.
+pub fn showsStatusLine(status: Status) bool {
+    return status != .idle and status != .loading;
+}
+
+test "showsStatusLine hides idle and the background lookup" {
+    try std.testing.expect(!showsStatusLine(.idle));
+    try std.testing.expect(!showsStatusLine(.loading));
+    try std.testing.expect(showsStatusLine(.ready));
+    try std.testing.expect(showsStatusLine(.failed));
+}
 pub const Failure = enum { none, no_credentials, no_official_video, transport, invalid_response, playback };
 pub const https_arguments = [_][]const u8{ "--proto", "=https", "--proto-redir", "=https", "--fail" };
 pub const Metadata = struct {

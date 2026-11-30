@@ -1,4 +1,7 @@
 #include "torrent_wrapper.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include "torrent_memory.hpp"
 #include <libtorrent/session.hpp>
 #include <libtorrent/settings_pack.hpp>
@@ -444,6 +447,14 @@ extern "C" TorrentSession torrent_init() {
     pack.set_int(lt::settings_pack::max_allowed_in_request_queue, 250);
     pack.set_bool(lt::settings_pack::allow_multiple_connections_per_ip, true);
     pack.set_int(lt::settings_pack::handshake_timeout, 5);
+#if (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+    // Phones: 800 peers and 200 connection attempts/s keep the radio awake and
+    // the network thread busy (heat, battery) long after a stream has enough
+    // bandwidth. 200 peers still saturate a phone link; the start-up burst
+    // (torrent_connect_boost) is unchanged so time-to-first-frame holds.
+    pack.set_int(lt::settings_pack::connections_limit, 200);
+    pack.set_int(lt::settings_pack::connection_speed, 50);
+#endif
     
     pack.set_str(lt::settings_pack::dht_bootstrap_nodes,
         "dht.transmissionbt.com:6881,"

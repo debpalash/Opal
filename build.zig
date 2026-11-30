@@ -1620,6 +1620,54 @@ fn buildSupported(b: *std.Build) void {
         .optimize = optimize,
     }) });
     test_step.dependOn(&b.addRunArtifact(test_search_gallery_pure).step);
+    const test_artwork_tint_pure = addBoundTest(b, .{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/core/artwork_tint_pure.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(test_artwork_tint_pure).step);
+    const test_podcast_episode_pure = addBoundTest(b, .{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/ui/podcast_episode_pure.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(test_podcast_episode_pure).step);
+    const test_anime_episode_card_pure = addBoundTest(b, .{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/services/anime_episode_card_pure.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(test_anime_episode_card_pure).step);
+    const test_catalog_card_pure = addBoundTest(b, .{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/services/catalog_card_pure.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(test_catalog_card_pure).step);
+    const test_release_status_pure = addBoundTest(b, .{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/services/release_status_pure.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(test_release_status_pure).step);
+    const test_power_policy_pure = addBoundTest(b, .{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/core/power_policy_pure.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(test_power_policy_pure).step);
+    const test_phone_nav_pure = addBoundTest(b, .{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/ui/phone_nav_pure.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(test_phone_nav_pure).step);
+    const test_settings_phone_pure = addBoundTest(b, .{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/ui/settings_phone_pure.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(test_settings_phone_pure).step);
 
     const test_search_view_pure = addBoundTest(b, .{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/services/search_view_pure.zig"),

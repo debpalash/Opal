@@ -16,28 +16,29 @@ pub fn render() void {
     if (!state.app.config_loaded.load(.acquire) or state.app.is_headless) return;
     if (!replay_active and state.app.onboarded) return;
 
-    const dialog_size = theme.fitWindowSize(.{ .w = 400, .h = 220 }, .{ .w = 240, .h = 140 });
+    const dialog_size = theme.fitWindowSize(.{ .w = 420, .h = 170 }, .{ .w = 240, .h = 140 });
     var open = true;
     var win = dvui.floatingWindow(@src(), .{
         .modal = true,
+        .modal_alpha = components.backdropAlpha(),
         .center_on = dvui.windowRect(),
         .window_avoid = .none,
         .open_flag = &open,
         .resize = .none,
-    }, .{
+    }, components.dialogOptions(.{
         .min_size_content = dialog_size,
         .max_size_content = dvui.Options.MaxSize.size(dialog_size),
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
         .border = dvui.Rect.all(1),
         .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
         .corners = dvui.CornerRect.all(theme.radius.lg),
-    });
+    }));
     defer win.deinit();
 
     win.autoPosition();
     win.autoSize();
 
-    win.dragAreaSet(dvui.windowHeader("Welcome to Opal", "", &open));
+    win.dragAreaSet(components.dialogHeader("Welcome to Opal", &open));
     if (!open) {
         finish();
         return;
@@ -52,16 +53,21 @@ pub fn render() void {
     var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
     defer scroll.deinit();
     components.bodyText(@src(), "Play a file on this device or explore movies and TV.", theme.colors.text_secondary);
-    if (components.actionButton(@src(), "Open a file…", .primary, 1)) {
-        @import("ui.zig").triggerFileOpen();
-        // Desktop keeps Welcome available when the native picker is cancelled.
-        if (comptime @import("../core/platform_pure.zig").mobile) finish();
-    }
-    _ = dvui.spacer(@src(), .{ .min_size_content = .{ .h = theme.spacing.xs } });
+    _ = dvui.spacer(@src(), .{ .min_size_content = .{ .h = theme.spacing.md } });
+    // One action row, primary last (rightmost) — the dialog convention.
+    var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+    defer actions.deinit();
+    var gap = dvui.box(@src(), .{}, .{ .expand = .horizontal });
+    gap.deinit();
     if (components.actionButton(@src(), "Browse movies & TV", .secondary, 2)) {
         state.app.browse_source = .TMDB;
         state.app.router.navigate(.browse);
         finish();
+    }
+    if (components.actionButton(@src(), "Open a file…", .primary, 1)) {
+        @import("ui.zig").triggerFileOpen();
+        // Desktop keeps Welcome available when the native picker is cancelled.
+        if (comptime @import("../core/platform_pure.zig").mobile) finish();
     }
 }
 

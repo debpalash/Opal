@@ -469,8 +469,9 @@ pub fn renderModal() void {
 
     var win = dvui.floatingWindow(@src(), .{
         .modal = true,
+        .modal_alpha = theme.backdropAlpha(),
         .open_flag = &modal_open,
-    }, .{
+    }, theme.dialogOptions(.{
         .min_size_content = .{ .w = 520, .h = 200 },
         .max_size_content = .{ .w = 700, .h = 600 },
         .color_fill = .{ .color = theme.colors.bg_elevated },
@@ -478,7 +479,7 @@ pub fn renderModal() void {
         .corners = theme.dims.rad_lg,
         .border = dvui.Rect.all(1),
         .box_shadow = theme.elevation.md(),
-    });
+    }));
     defer win.deinit();
 
     // Title bar

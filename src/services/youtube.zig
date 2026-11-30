@@ -7,6 +7,7 @@ const state = @import("../core/state.zig");
 const theme = @import("../ui/theme.zig");
 const components = @import("../ui/components.zig");
 const media_card = @import("../ui/media_card.zig");
+const card_pure = @import("catalog_card_pure.zig"); // quiet-at-rest card actions (shared with Live TV)
 const io = @import("../core/io_global.zig");
 const workers = @import("../core/workers.zig");
 const tmdb_pure = @import("tmdb_pure.zig"); // unit-tested grid virtualization (visibleRows)
@@ -1354,12 +1355,14 @@ pub fn renderContent() void {
     // uniform, evenly-spaced lattice at every width.
     const rect_w = scroll.data().rect.w;
     const avail_w: f32 = @max(260, (if (rect_w > 1) rect_w else 900) - 8);
-    const grid = media_card.pure.columns(avail_w, card_w, media_card.pure.MARGIN, 1, 12);
+    // Phones: a one-column 16:9 list with the compact footer.
+    const grid = media_card.videoColumns(avail_w, card_w, 1, 12);
     const cols: usize = grid.count;
     const real_card_w: f32 = @max(120, grid.card_w);
+    const footer = media_card.cardFooter(CARD_FOOTER);
     if (total == 0) {
         if (state.app.yt.is_loading.load(.acquire))
-            media_card.skeletonGrid(@src(), 48000, cols, real_card_w, .wide, CARD_FOOTER, 3)
+            media_card.skeletonGrid(@src(), 48000, cols, real_card_w, .wide, footer, 3)
         else if (components.emptyStateCta(brands.icon(.youtube), "No videos found", "Try a different search or refresh this feed.", "Retry"))
             refreshCurrentFeed();
         return;
@@ -1373,7 +1376,7 @@ pub fn renderContent() void {
     // of all ~200 card widget trees. The base index of each row (row * cols) is
     // IDENTICAL to the prior loop's `i`, so every card's id_extra scheme is
     // unchanged and retained widget state is unaffected.
-    const row_h: f32 = media_card.rowPitch(real_card_w, .wide, CARD_FOOTER);
+    const row_h: f32 = media_card.rowPitch(real_card_w, .wide, footer);
     const total_rows = (total + cols - 1) / cols;
     const win = tmdb_pure.visibleRows(total_rows, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 2);
 
@@ -1459,20 +1462,20 @@ pub fn renderContent() void {
                 .color_text = .{ .color = theme.colors.accent },
                 .min_size_content = theme.iconSize(.lg),
                 .gravity_x = 0.5,
-                .margin = dvui.Rect.all(12),
+                .margin = dvui.Rect.all(theme.spacing.md),
             });
             state.wakeUi();
         }
     } else if (have >= PAGE_SIZE and !state.app.yt.is_loading.load(.acquire)) {
         var end = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .gravity_x = 0.5,
-            .padding = dvui.Rect.all(10),
+            .padding = dvui.Rect.all(theme.spacing.md),
         });
         defer end.deinit();
         _ = dvui.icon(@src(), "Complete", icons.tvg.lucide.check, .{}, .{
             .color_text = .{ .color = theme.colors.text_tertiary },
             .min_size_content = theme.iconSize(.xs),
-            .margin = .{ .x = 0, .y = 0, .w = 5, .h = 0 },
+            .margin = .{ .x = 0, .y = 0, .w = theme.spacing.xs, .h = 0 },
         });
         _ = dvui.label(@src(), "You're all caught up", .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .font = metaFont() });
     }
@@ -1573,12 +1576,14 @@ fn renderToolbar() void {
             exitChannel();
         }
         _ = dvui.label(@src(), "{s}", .{safeUtf8(channel_name_buf[0..channel_name_len])}, .{
+            // Channel name reads as a title, not a button: primary ink on a
+            // quiet surface (accent is reserved for the active filter chip).
             .background = true,
-            .color_fill = .{ .color = theme.colors.accent },
-            .color_text = .{ .color = theme.colors.text_on_accent },
+            .color_fill = .{ .color = theme.colors.bg_elevated },
+            .color_text = .{ .color = theme.colors.text_primary },
             .corners = theme.dims.rad_sm,
-            .padding = .{ .x = 8, .y = 4, .w = 8, .h = 4 },
-            .margin = .{ .x = 0, .y = 0, .w = 6, .h = 0 },
+            .padding = .{ .x = theme.spacing.sm, .y = theme.spacing.xs, .w = theme.spacing.sm, .h = theme.spacing.xs },
+            .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
             .gravity_y = 0.5,
         });
     }
@@ -1872,7 +1877,8 @@ fn renderCard(item: *const state.YtItem, idx: usize, the_card_w: f32, ymd: []con
     // min == max height (media_card.begin) → uniform row pitch, which the
     // grid's virtualization spacer math depends on. Both take their footer
     // from CARD_FOOTER so the card and the spacer never drift.
-    var card = media_card.begin(@src(), .{ .id = idx + 9000, .width = the_card_w, .aspect = .wide, .footer = CARD_FOOTER });
+    const footer = media_card.cardFooter(CARD_FOOTER);
+    var card = media_card.begin(@src(), .{ .id = idx + 9000, .width = the_card_w, .aspect = .wide, .footer = footer });
     defer card.end();
 
     // Like Movies & TV, the artwork itself is the primary click target.
@@ -1890,8 +1896,12 @@ fn renderCard(item: *const state.YtItem, idx: usize, the_card_w: f32, ymd: []con
         // low-frame-rate shimmer competing with scroll animation.
         media_card.placeholder(icons.tvg.lucide.play);
         // Retry when a global fetch slot becomes free even if another
-        // provider's completion does not request a frame for this view.
-        if (!item.thumb_failed and item.thumbnail_url_len > 0) components.animatedRefresh(100_000);
+        // provider's completion does not request a frame for this view. Only
+        // while actually waiting for a slot: an in-flight fetch wakes the UI
+        // itself when it settles, and thumb_failed ends retries. Polling for
+        // every blank card kept a 10 Hz full-window repaint alive for as long
+        // as one thumbnail was outstanding.
+        if (!item.thumb_failed and !item.thumb_fetching and item.thumbnail_url_len > 0) components.animatedRefresh(250_000);
     }
     if (item.duration > 0) {
         var dur_buf: [24]u8 = undefined;
@@ -1901,6 +1911,20 @@ fn renderCard(item: *const state.YtItem, idx: usize, the_card_w: f32, ymd: []con
     if (card.endCover()) action = .play;
 
     if (media_card.title(title, CARD_FOOTER.title_lines)) action = .play;
+
+    // Phones: ONE meta line "channel · views · ago"; channel and queue move
+    // to the long-press menu (no 44pt action row on a list card).
+    if (!footer.action_row) {
+        var pbuf: [16]u8 = undefined;
+        const phone_ago = if (ymd.len == 8) formatAgo(ymd, &pbuf) else "";
+        var pmeta: [64]u8 = undefined;
+        const views_ago = metaLine(item.views, phone_ago, &pmeta);
+        var pline: [160]u8 = undefined;
+        const line = if (item.uploader_len == 0) views_ago else if (views_ago.len == 0) item.uploader[0..item.uploader_len] else std.fmt.bufPrint(&pline, "{s}  \u{00b7}  {s}", .{ item.uploader[0..item.uploader_len], views_ago }) catch views_ago;
+        var safe_line: [160]u8 = undefined;
+        media_card.meta(truncateUtf8(line, 60, &safe_line), idx + 410, .secondary);
+        return renderCardContext(item, idx, card.outer.data().borderRectScale().r, true) orelse action;
+    }
 
     // Channel on its own line (clickable → that channel's uploads), then
     // "1.5M views · 3w ago" beside the actions. Splitting them means dvui
@@ -1927,10 +1951,19 @@ fn renderCard(item: *const state.YtItem, idx: usize, the_card_w: f32, ymd: []con
     var mbuf: [64]u8 = undefined;
     media_card.rowText(metaLine(item.views, ago, &mbuf), the_card_w - 52, .secondary);
     media_card.spacer();
+    // Quiet at rest, lit on hover (or while Play/More holds keyboard focus,
+    // tracked one frame behind). Both always render so they stay tab stops;
+    // only their alpha changes. The artwork and title already play on click.
+    const card_id = card.outer.data().id;
+    const lit = card.hovered() or (dvui.dataGet(null, card_id, "focus_within", bool) orelse false);
+    const focus_mark = dvui.lastFocusedIdInFrame();
+    const prev_alpha = dvui.alpha(card_pure.actionAlpha(lit, false));
     if (media_card.iconAction(@src(), icons.tvg.lucide.play, "Play", idx + 510, false)) action = .play;
     {
         const more = media_card.moreMenu(idx + 520);
         defer more.deinit();
+        // The popup is a floating subwindow — draw it at full opacity.
+        dvui.alphaSet(prev_alpha);
         if (more.anchor) |rect| {
             var popup = dvui.floatingMenu(@src(), .{ .from = rect }, .{ .color_fill = .{ .color = theme.colors.bg_surface } });
             defer popup.deinit();
@@ -1942,35 +1975,47 @@ fn renderCard(item: *const state.YtItem, idx: usize, the_card_w: f32, ymd: []con
             if (action != null) popup.close();
         }
     }
+    dvui.alphaSet(prev_alpha);
+    dvui.dataSet(null, card_id, "focus_within", dvui.lastFocusedIdInFrameSince(focus_mark) != null);
 
-    // ── Right-click context menu ──
-    {
-        const ctext = dvui.context(@src(), .{ .rect = card.outer.data().borderRectScale().r }, .{ .id_extra = idx + 700 });
-        defer ctext.deinit();
+    return renderCardContext(item, idx, card.outer.data().borderRectScale().r, false) orelse action;
+}
 
-        if (ctext.activePoint()) |cp| {
-            var fw = dvui.floatingMenu(@src(), .{ .from = dvui.Rect.Natural.fromPoint(cp) }, .{
-                .id_extra = idx + 700,
-                .color_fill = .{ .color = theme.colors.bg_surface },
-                .color_border = .{ .color = theme.colors.border_subtle },
-            });
-            defer fw.deinit();
+/// Right-click / long-press context menu over the whole card. Phones (no
+/// action row) also get "Add to queue" here.
+fn renderCardContext(item: *const state.YtItem, idx: usize, rect: dvui.Rect.Physical, with_queue: bool) ?CardAction {
+    var action: ?CardAction = null;
+    const ctext = dvui.context(@src(), .{ .rect = rect }, .{ .id_extra = idx + 700 });
+    defer ctext.deinit();
 
-            if (item.channel_id_len > 0 and item.uploader_len > 0) {
-                if ((dvui.menuItemLabel(@src(), "View Channel", .{}, .{ .expand = .horizontal, .id_extra = idx + 705 })) != null) {
-                    action = .channel;
-                    fw.close();
-                }
-            }
-            if ((dvui.menuItemLabel(@src(), "Copy Title", .{}, .{ .expand = .horizontal, .id_extra = idx + 710 })) != null) {
-                action = .copy_title;
+    if (ctext.activePoint()) |cp| {
+        var fw = dvui.floatingMenu(@src(), .{ .from = dvui.Rect.Natural.fromPoint(cp) }, .{
+            .id_extra = idx + 700,
+            .color_fill = .{ .color = theme.colors.bg_surface },
+            .color_border = .{ .color = theme.colors.border_subtle },
+        });
+        defer fw.deinit();
+
+        if (item.channel_id_len > 0 and item.uploader_len > 0) {
+            if ((dvui.menuItemLabel(@src(), "View Channel", .{}, .{ .expand = .horizontal, .id_extra = idx + 705 })) != null) {
+                action = .channel;
                 fw.close();
             }
-            if (item.video_id_len > 0) {
-                if ((dvui.menuItemLabel(@src(), "Copy YouTube URL", .{}, .{ .expand = .horizontal, .id_extra = idx + 720 })) != null) {
-                    action = .copy_url;
-                    fw.close();
-                }
+        }
+        if (with_queue) {
+            if ((dvui.menuItemLabel(@src(), "Add to queue", .{}, .{ .expand = .horizontal, .id_extra = idx + 715 })) != null) {
+                action = .queue;
+                fw.close();
+            }
+        }
+        if ((dvui.menuItemLabel(@src(), "Copy Title", .{}, .{ .expand = .horizontal, .id_extra = idx + 710 })) != null) {
+            action = .copy_title;
+            fw.close();
+        }
+        if (item.video_id_len > 0) {
+            if ((dvui.menuItemLabel(@src(), "Copy YouTube URL", .{}, .{ .expand = .horizontal, .id_extra = idx + 720 })) != null) {
+                action = .copy_url;
+                fw.close();
             }
         }
     }

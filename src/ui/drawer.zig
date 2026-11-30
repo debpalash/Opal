@@ -97,7 +97,7 @@ fn groupIcon(g: RailGroup) []const u8 {
     return switch (g) {
         .movies_tv => l.film,
         .video => l.youtube,
-        .anime => l.tv,
+        .anime => l.swords,
         .reading => l.@"library-big",
         .audio => l.podcast,
         .web => l.globe,
@@ -129,7 +129,10 @@ fn renderGroup(g: RailGroup, gi: usize) void {
             .id_extra = 4200 + gi,
             .color_fill = @import("color_compat.zig").wrap(TRANSPARENT),
             .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
-            .color_text = @import("color_compat.zig").wrap(if (contains_active) theme.colors.accent else theme.colors.text_secondary),
+            // Group headers are section labels, not items: tertiary ink. The
+            // group holding the active tab is force-expanded, so the active
+            // tab's own accent glyph carries the selection (accent discipline).
+            .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary),
             .border = dvui.Rect.all(0),
             .corners = RADIUS_SM,
             .padding = dvui.Rect.all((BTN_SIZE - ICON_GLYPH) / 2),
@@ -478,7 +481,7 @@ pub fn renderTabContent(tab: state.DrawerTab) void {
 // ══════════════════════════════════════════════════════════
 
 /// Render one tab in the vertical rail.
-///   - Active: 2px accent_primary left border + bg_elevated fill on the row.
+///   - Active: bg_selected fill + accent glyph (no extra indicator bar).
 ///   - Hover:  bg_hover lift via dvui's color_fill_hover.
 ///   - Focus:  dvui draws its theme.focus ring automatically on tab_index'd buttons.
 ///   - Tooltip after 300ms hover via components.tip().
@@ -505,8 +508,10 @@ fn renderRailTab(tab: state.DrawerTab, icon_data: anytype, label: []const u8, id
             .id_extra = id + 3000,
             .expand = .vertical,
             .min_size_content = .{ .w = 2, .h = 0 },
-            .background = active,
-            .color_fill = @import("color_compat.zig").wrap(if (active) theme.colors.accent else TRANSPARENT),
+            // Spacer only — selection is bg_selected + accent glyph (premium
+            // pass); a second accent bar double-signalled it.
+            .background = false,
+            .color_fill = @import("color_compat.zig").wrap(TRANSPARENT),
         });
         indicator.deinit();
     }
@@ -518,8 +523,8 @@ fn renderRailTab(tab: state.DrawerTab, icon_data: anytype, label: []const u8, id
     if (dvui.buttonIcon(@src(), "", icon_data, .{}, .{}, .{
         .data_out = &wd,
         .id_extra = id + 1000,
-        .color_fill = @import("color_compat.zig").wrap(TRANSPARENT),
-        .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
+        .color_fill = @import("color_compat.zig").wrap(if (active) theme.colors.bg_selected else TRANSPARENT),
+        .color_fill_hover = @import("color_compat.zig").wrap(if (active) theme.colors.bg_selected else theme.colors.bg_hover),
         .color_text = @import("color_compat.zig").wrap(if (active) theme.colors.accent else theme.colors.text_secondary),
         .border = dvui.Rect.all(0),
         .corners = RADIUS_SM,

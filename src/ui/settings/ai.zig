@@ -57,8 +57,8 @@ pub fn renderAIContentBody() void {
 
             var mlx_row = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .expand = .horizontal,
-                .margin = .{ .y = 6 },
-                .padding = .{ .x = 20 },
+                .margin = .{ .y = theme.spacing.sm },
+                .padding = .{ .x = theme.spacing.lg },
             });
             defer mlx_row.deinit();
 
@@ -259,10 +259,12 @@ fn parakeetModelRow(comptime name: []const u8, installed: bool, downloading: boo
         state.showToast("Downloading Parakeet TDT — watch the row for progress");
     }
 }
+/// AI section header — the shared settings section label (uppercase,
+/// tertiary, quiet help toggle). The glyph is kept in the signature for the
+/// call sites but no longer drawn: section labels carry no icon or accent.
 fn aiSectionWithIcon(icon_data: anytype, comptime title: []const u8, comptime subtitle: []const u8, id_extra: usize, src: std.builtin.SourceLocation) void {
-    var wrap = dvui.box(src, .{ .dir = .vertical }, .{ .id_extra = id_extra + 900, .expand = .horizontal });
-    defer wrap.deinit();
-    @import("../service_surfaces.zig").section(@src(), title, subtitle, icon_data);
+    _ = icon_data;
+    settings.sectionHeader(title, subtitle, id_extra + 900, src);
 }
 
 const ModelState = union(enum) {
@@ -288,7 +290,7 @@ fn modelCard(name: []const u8, icon_data: anytype, st: ModelState, id_extra: usi
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = 30 },
         .padding = .{ .x = theme.spacing.md, .y = theme.spacing.sm, .w = theme.spacing.md, .h = theme.spacing.sm },
-        .margin = .{ .x = 0, .y = 3, .w = 0, .h = 3 },
+        .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = theme.spacing.xs },
         .background = true,
         .color_fill = @import("../color_compat.zig").wrap(theme.colors.bg_surface),
         .border = dvui.Rect.all(1),
@@ -299,7 +301,7 @@ fn modelCard(name: []const u8, icon_data: anytype, st: ModelState, id_extra: usi
 
     dvui.icon(src, "", icon_data, .{}, .{
         .id_extra = id_extra + 10,
-        .color_text = @import("../color_compat.zig").wrap(if (installed) theme.colors.accent else mutedText()),
+        .color_text = @import("../color_compat.zig").wrap(if (installed) theme.colors.success else mutedText()),
         .min_size_content = theme.iconSize(.sm),
         .gravity_y = 0.5,
         .margin = .{ .x = 0, .y = 0, .w = theme.spacing.md, .h = 0 },

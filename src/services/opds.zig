@@ -1129,7 +1129,7 @@ fn renderFeed() void {
     const bounded_count = @min(count, state.app.opds.entries.len);
     const rect_w = scroll.data().rect.w;
     const avail_w: f32 = @max(240, (if (rect_w > 1) rect_w else 900) - 8);
-    const grid = media_card.pure.columns(avail_w, OPDS_CARD_TARGET_W, media_card.pure.MARGIN, 1, 24);
+    const grid = media_card.gridColumns(.poster, avail_w, OPDS_CARD_TARGET_W, 1, 24);
     const cols = grid.count;
     const card_w = grid.card_w;
     const row_h = media_card.rowPitch(card_w, .poster, OPDS_CARD_FOOTER);

@@ -376,7 +376,7 @@ fn detectApfel() void {
             @memcpy(llama_server_path_buf[0..slen], apfel_path);
             llama_server_path_len = slen;
             llama_server_exists = true;
-            if (@import("builtin").mode == .debug) std.debug.print("[AI] apfel found: {s}\n", .{apfel_path});
+            if (@import("builtin").mode == .debug and !@import("builtin").is_test) std.debug.print("[AI] apfel found: {s}\n", .{apfel_path});
             return;
         } else |_| {}
     }
@@ -394,7 +394,7 @@ fn detectApfel() void {
             @memcpy(llama_server_path_buf[0..plen], trimmed[0..plen]);
             llama_server_path_len = plen;
             llama_server_exists = true;
-            if (@import("builtin").mode == .debug) std.debug.print("[AI] apfel found in PATH: {s}\n", .{trimmed});
+            if (@import("builtin").mode == .debug and !@import("builtin").is_test) std.debug.print("[AI] apfel found in PATH: {s}\n", .{trimmed});
         }
     }
     _ = which_child.wait() catch {};
@@ -408,7 +408,7 @@ fn detectGemmaLlama() void {
 
     if (@import("../core/io_global.zig").cwdAccess(model_path, .{})) |_| {
         model_exists = true;
-        if (@import("builtin").mode == .debug) std.debug.print("[AI] Gemma model found: {s}\n", .{model_path});
+        if (@import("builtin").mode == .debug and !@import("builtin").is_test) std.debug.print("[AI] Gemma model found: {s}\n", .{model_path});
     } else |_| {
         model_exists = false;
     }
@@ -428,7 +428,7 @@ fn detectGemmaLlama() void {
             @memcpy(llama_server_path_buf[0..slen], cand);
             llama_server_path_len = slen;
             llama_server_exists = true;
-            if (@import("builtin").mode == .debug) std.debug.print("[AI] llama-server found: {s}\n", .{cand});
+            if (@import("builtin").mode == .debug and !@import("builtin").is_test) std.debug.print("[AI] llama-server found: {s}\n", .{cand});
             return;
         } else |_| {}
     }
@@ -447,7 +447,7 @@ fn detectGemmaLlama() void {
             @memcpy(llama_server_path_buf[0..plen], trimmed[0..plen]);
             llama_server_path_len = plen;
             llama_server_exists = true;
-            if (@import("builtin").mode == .debug) std.debug.print("[AI] llama-server found in PATH: {s}\n", .{trimmed});
+            if (@import("builtin").mode == .debug and !@import("builtin").is_test) std.debug.print("[AI] llama-server found in PATH: {s}\n", .{trimmed});
         }
     }
     _ = which_child.wait() catch {};

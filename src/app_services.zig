@@ -11,6 +11,9 @@ pub fn tickEarly() void {
     // Apply any theme change requested off the UI thread (config.load runs
     // theme.setPreset on the background worker, which can't touch dvui directly).
     theme.reapplyIfPending();
+    // Battery/thermal policy for this frame (frame pacing, animation floor,
+    // Live TV previews). Evaluated once; render code reads the cached result.
+    _ = @import("core/power.zig").update();
     if (state.app.config_loaded.load(.acquire)) @import("services/search_preview.zig").publishCredentials(state.app.tmdb.api_key[0..state.app.tmdb.api_key_len]);
 
     // Queue producers include playlist/AI/remote worker threads. Drain their

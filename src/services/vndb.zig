@@ -639,7 +639,7 @@ fn renderResults() void {
     // falls back to a sane default) — same shape as the TMDB/radio grid.
     const rect_w = scroll.data().rect.w;
     const avail_w: f32 = @max(240, (if (rect_w > 1) rect_w else 900) - 8);
-    const grid = media_card.pure.columns(avail_w, CARD_TARGET_W, media_card.pure.MARGIN, 1, 64);
+    const grid = media_card.gridColumns(.poster, avail_w, CARD_TARGET_W, 1, 64);
     const cols: usize = grid.count;
     const card_w: f32 = @max(100, grid.card_w);
     if (count == 0) {

@@ -23,6 +23,7 @@ const state = @import("../core/state.zig");
 const theme = @import("../ui/theme.zig");
 const components = @import("../ui/components.zig");
 const media_card = @import("../ui/media_card.zig");
+const card_pure = @import("catalog_card_pure.zig"); // problem-only health dot (shared with Live TV)
 const logs = @import("../core/logs.zig");
 const pure = @import("radio_pure.zig");
 /// App-wide stream-health probing (shared with Live TV) — the "radio" kind.
@@ -859,7 +860,7 @@ pub fn renderContent() void {
     if (state.app.radio.fetch_error) {
         _ = dvui.label(@src(), "Failed to fetch — check your connection", .{}, .{
             .color_text = .{ .color = theme.colors.danger },
-            .padding = .{ .x = 12, .y = 8, .w = 0, .h = 0 },
+            .padding = .{ .x = theme.spacing.xl, .y = theme.spacing.sm, .w = 0, .h = 0 },
         });
     }
 
@@ -871,11 +872,12 @@ fn renderSearchBar() void {
     var row = browse_filters.begin(@src());
     defer row.deinit();
 
+    // Page glyph is chrome, not an action — secondary ink (accent discipline).
     _ = dvui.icon(@src(), "", icons.tvg.lucide.radio, .{}, .{
-        .color_text = .{ .color = theme.colors.accent },
+        .color_text = .{ .color = theme.colors.text_secondary },
         .min_size_content = theme.iconSize(.md),
         .gravity_y = 0.5,
-        .margin = .{ .x = 0, .y = 0, .w = 6, .h = 0 },
+        .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
     });
 
     const layout_w = @import("../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale);
@@ -893,7 +895,7 @@ fn renderSearchBar() void {
             .color_text = .{ .color = theme.colors.accent },
             .min_size_content = theme.iconSize(.md),
             .gravity_y = 0.5,
-            .margin = .{ .x = 8, .y = 0, .w = 0, .h = 0 },
+            .margin = .{ .x = theme.spacing.sm, .y = 0, .w = 0, .h = 0 },
         });
     }
 }
@@ -940,8 +942,8 @@ fn renderLogo(i: usize, s: *const pure.Station) void {
 
 /// Stream-health dot on the logo's top-right corner. Probing is lazy —
 /// rendering a card kicks a bounded probe for its stream on the shared
-/// app-wide pool, and the dot uses the same colour mapping as Live TV (green
-/// live / yellow slow / red dead; nothing drawn until a probe lands).
+/// app-wide pool, and the dot uses the same colour mapping as Live TV —
+/// problems only (yellow slow / red dead); live and unprobed stay quiet.
 fn renderHealthDot(i: usize, s: *const pure.Station) void {
     const stream_url = if (s.url_resolved_len > 0)
         s.url_resolved[0..@min(s.url_resolved_len, s.url_resolved.len)]
@@ -949,7 +951,7 @@ fn renderHealthDot(i: usize, s: *const pure.Station) void {
         s.url[0..@min(s.url_len, s.url.len)];
     link_health.probe(RADIO_KIND, stream_url);
     const st = link_health.statusOf(RADIO_KIND, stream_url);
-    if (st == .unknown) return;
+    if (!card_pure.showStatusDot(st)) return;
     var dot = dvui.box(@src(), .{}, .{
         .id_extra = i + 8000,
         .gravity_x = 1,
@@ -1005,7 +1007,7 @@ fn renderCard(i: usize, card_w: f32, s: *const pure.Station) void {
     }
     if (wrote) {
         var safe_meta: [120]u8 = undefined;
-        media_card.meta(safeUtf8Buf(meta_buf[0..mw.end], &safe_meta), i, .tertiary);
+        media_card.meta(safeUtf8Buf(meta_buf[0..mw.end], &safe_meta), i, .secondary);
     }
 }
 
@@ -1030,7 +1032,8 @@ fn renderResults() void {
     // falls back to a sane default) — same shape as the TMDB gallery.
     const rect_w = scroll.data().rect.w;
     const avail_w: f32 = @max(240, (if (rect_w > 1) rect_w else 900) - 8);
-    const grid = media_card.pure.columns(avail_w, CARD_TARGET_W, media_card.pure.MARGIN, 1, 12);
+    // Phones: three station logos per row (browse_layout_pure), not one giant square.
+    const grid = media_card.gridColumns(.square, avail_w, CARD_TARGET_W, 1, 12);
     const cols: usize = grid.count;
     const card_w: f32 = @max(100, grid.card_w);
     if (count == 0) {

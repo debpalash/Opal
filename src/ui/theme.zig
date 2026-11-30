@@ -80,6 +80,8 @@ pub const ThemeColors = struct {
 };
 
 // ── Theme Presets ──
+// text_secondary sits midway between primary and tertiary so the three tiers
+// read as three steps (it used to hug tertiary, e.g. 172 vs 159).
 // Every text tier clears 4.5:1 on every opaque surface (incl. bg_hover,
 // bg_selected, bg_pressed); text_on_accent clears 4.5:1 on accent and its
 // hover/pressed fills; accent + focus_ring clear 3:1 on bg_surface; semantic
@@ -106,7 +108,7 @@ const midnight_colors = ThemeColors{
     .accent_glow = .{ .r = 93, .g = 208, .b = 255, .a = 51 },
     .focus_ring = .{ .r = 129, .g = 218, .b = 255, .a = 255 },
     .text_primary = .{ .r = 246, .g = 247, .b = 250, .a = 255 },
-    .text_secondary = .{ .r = 172, .g = 175, .b = 189, .a = 255 },
+    .text_secondary = .{ .r = 202, .g = 204, .b = 214, .a = 255 },
     .text_tertiary = .{ .r = 159, .g = 162, .b = 177, .a = 255 },
     .text_on_accent = .{ .r = 9, .g = 10, .b = 14, .a = 255 },
     .danger = .{ .r = 255, .g = 112, .b = 140, .a = 255 },
@@ -141,7 +143,7 @@ const abyss_colors = ThemeColors{
     .accent_glow = .{ .r = 64, .g = 206, .b = 142, .a = 51 },
     .focus_ring = .{ .r = 106, .g = 217, .b = 167, .a = 255 },
     .text_primary = .{ .r = 228, .g = 228, .b = 230, .a = 255 },
-    .text_secondary = .{ .r = 160, .g = 160, .b = 165, .a = 255 },
+    .text_secondary = .{ .r = 189, .g = 189, .b = 192, .a = 255 },
     .text_tertiary = .{ .r = 150, .g = 150, .b = 155, .a = 255 },
     .text_on_accent = .{ .r = 0, .g = 0, .b = 0, .a = 255 },
     .danger = .{ .r = 236, .g = 100, .b = 100, .a = 255 },
@@ -176,7 +178,7 @@ const phantom_colors = ThemeColors{
     .accent_glow = .{ .r = 166, .g = 146, .b = 246, .a = 51 },
     .focus_ring = .{ .r = 186, .g = 170, .b = 248, .a = 255 },
     .text_primary = .{ .r = 238, .g = 234, .b = 250, .a = 255 },
-    .text_secondary = .{ .r = 180, .g = 170, .b = 204, .a = 255 },
+    .text_secondary = .{ .r = 202, .g = 195, .b = 220, .a = 255 },
     .text_tertiary = .{ .r = 165, .g = 156, .b = 189, .a = 255 },
     .text_on_accent = .{ .r = 11, .g = 8, .b = 19, .a = 255 },
     .danger = .{ .r = 240, .g = 120, .b = 140, .a = 255 },
@@ -211,7 +213,7 @@ const nord_colors = ThemeColors{
     .accent_glow = .{ .r = 136, .g = 192, .b = 208, .a = 51 },
     .focus_ring = .{ .r = 162, .g = 206, .b = 218, .a = 255 },
     .text_primary = .{ .r = 242, .g = 245, .b = 250, .a = 255 },
-    .text_secondary = .{ .r = 216, .g = 222, .b = 233, .a = 255 },
+    .text_secondary = .{ .r = 226, .g = 230, .b = 240, .a = 255 },
     .text_tertiary = .{ .r = 209, .g = 216, .b = 229, .a = 255 },
     .text_on_accent = .{ .r = 36, .g = 41, .b = 51, .a = 255 },
     .danger = .{ .r = 254, .g = 166, .b = 174, .a = 255 },
@@ -246,7 +248,7 @@ const solarized_colors = ThemeColors{
     .accent_glow = .{ .r = 232, .g = 116, .b = 56, .a = 51 },
     .focus_ring = .{ .r = 237, .g = 147, .b = 100, .a = 255 },
     .text_primary = .{ .r = 238, .g = 232, .b = 213, .a = 255 },
-    .text_secondary = .{ .r = 186, .g = 196, .b = 196, .a = 255 },
+    .text_secondary = .{ .r = 205, .g = 209, .b = 200, .a = 255 },
     .text_tertiary = .{ .r = 172, .g = 186, .b = 188, .a = 255 },
     .text_on_accent = .{ .r = 0, .g = 30, .b = 38, .a = 255 },
     .danger = .{ .r = 255, .g = 132, .b = 126, .a = 255 },
@@ -281,7 +283,7 @@ const rose_colors = ThemeColors{
     .accent_glow = .{ .r = 234, .g = 134, .b = 180, .a = 51 },
     .focus_ring = .{ .r = 239, .g = 161, .b = 196, .a = 255 },
     .text_primary = .{ .r = 246, .g = 236, .b = 243, .a = 255 },
-    .text_secondary = .{ .r = 196, .g = 166, .b = 184, .a = 255 },
+    .text_secondary = .{ .r = 212, .g = 194, .b = 205, .a = 255 },
     .text_tertiary = .{ .r = 177, .g = 151, .b = 167, .a = 255 },
     .text_on_accent = .{ .r = 13, .g = 7, .b = 12, .a = 255 },
     .danger = .{ .r = 246, .g = 110, .b = 120, .a = 255 },
@@ -316,7 +318,7 @@ const ember_colors = ThemeColors{
     .accent_glow = .{ .r = 236, .g = 154, .b = 72, .a = 51 },
     .focus_ring = .{ .r = 240, .g = 176, .b = 112, .a = 255 },
     .text_primary = .{ .r = 246, .g = 234, .b = 216, .a = 255 },
-    .text_secondary = .{ .r = 198, .g = 174, .b = 144, .a = 255 },
+    .text_secondary = .{ .r = 214, .g = 198, .b = 178, .a = 255 },
     .text_tertiary = .{ .r = 181, .g = 163, .b = 139, .a = 255 },
     .text_on_accent = .{ .r = 14, .g = 10, .b = 7, .a = 255 },
     .danger = .{ .r = 240, .g = 118, .b = 108, .a = 255 },
@@ -582,7 +584,9 @@ pub fn setReducedMotion(enabled: bool) void {
 /// Keep dvui's animation contract valid while making transitions effectively
 /// immediate for viewers who prefer reduced motion.
 pub fn motionDuration(normal: i32) i32 {
-    return if (reduced_motion.load(.acquire)) 1 else normal;
+    // Thermal pressure (serious/critical) also makes transitions immediate:
+    // every animated frame is a full-window repaint on a hot phone.
+    return if (reduced_motion.load(.acquire) or @import("../core/power.zig").reduceMotion()) 1 else normal;
 }
 
 // ── Apply to dvui global ──
@@ -723,6 +727,33 @@ pub fn optInput() dvui.Options {
         .border = dvui.Rect.all(1),
         .corners = dims.rad_sm,
     };
+}
+
+/// One dialog look for every floating window: surface fill, 1px subtle
+/// hairline, xl corners, lg elevation — read per frame from the theme.
+/// `color_text` here is NOT label ink (dvui widgets do not inherit options):
+/// dvui paints the modal backdrop with the window's text colour, which made
+/// every modal wash the page in near-white `text_primary`. Pointing it at the
+/// theme's `overlay` (with `backdropAlpha`) dims the page the theme's way.
+/// A caller's own `color_border` (e.g. danger for a destructive confirm) wins.
+pub fn dialogOptions(base: dvui.Options) dvui.Options {
+    var backdrop = colors.overlay;
+    backdrop.a = 255;
+    var o = base.override(.{
+        .background = true,
+        .color_fill = @import("color_compat.zig").wrap(colors.bg_surface),
+        .border = dvui.Rect.all(1),
+        .corners = dvui.CornerRect.all(radius.xl),
+        .box_shadow = elevation.lg(),
+        .color_text = @import("color_compat.zig").wrap(backdrop),
+    });
+    o.color_border = base.color_border orelse @import("color_compat.zig").wrap(colors.border_subtle);
+    return o;
+}
+
+/// Backdrop strength for modal floating windows (pairs with dialogOptions).
+pub fn backdropAlpha() u8 {
+    return colors.overlay.a;
 }
 
 /// Danger icon button (red)

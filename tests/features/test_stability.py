@@ -730,3 +730,39 @@ def test_lua_prelude_runtime():
     if result.returncode != 0:
         return "fail", result.stderr[-1200:]
     return "pass", "shipped prelude denies package/debug/native loader recovery in real Lua runtime"
+
+
+@test("Battery/thermal power policy drives pacing, previews and redraw floors", "Stability")
+def test_power_policy_wiring():
+    # REGRESSION: iOS heated during use — 60/120 Hz display link with no cap,
+    # grid loading overlays paired animatedRefresh with an unconditional
+    # dvui.refresh (unbounded), blank YouTube cards polled at 10 Hz forever.
+    pure = _src("src/core/power_policy_pure.zig")
+    power = _src("src/core/power.zig")
+    comp = _src("src/ui/components.zig")
+    grid = _src("src/ui/grid.zig")
+    yt = _src("src/services/youtube.zig")
+    frame = _src("src/ui/ios_frame.zig")
+    bridge = _src("mobile/ios/bridge.m")
+    checks = {
+        "pure policy + regression tests": "pub fn evaluate(" in pure
+            and 'test "regression: ProMotion devices never request a 120 Hz UI"' in pure,
+        "evaluated each frame": 'core/power.zig").update()' in _src("src/app_services.zig")
+            and "pure.evaluate(" in power,
+        "redraw floor routes through policy": "minAnimIntervalUs()" in comp,
+        "grid overlays bounded": 'animatedRefresh(33_000);\n        dvui.refresh(null' not in grid
+            and 'animatedRefresh(33_000);\n                    dvui.refresh(null' not in grid,
+        "yt blank cards poll only while waiting for a slot": "!item.thumb_fetching and item.thumbnail_url_len > 0" in yt,
+        "previews gated": "previewsAllowed()" in _src("src/ui/live_tv_previews.zig"),
+        "iOS display link paced": "host.setFrameRate(power.update().frames)" in frame
+            and "preferredFrameRateRange" in bridge and "SDLIosMainCallbacksDisplayLink" in bridge,
+        "iOS LPM/thermal observed": "NSProcessInfoThermalStateDidChangeNotification" in bridge
+            and "isLowPowerModeEnabled" in bridge,
+        "iOS background video suspended": "suspendBackgroundVideo()" in _src("src/ios.zig")
+            and "UIApplicationWillEnterForegroundNotification" in bridge,
+        "iOS VideoToolbox decode": '"videotoolbox-copy"' in _src("src/player/hwdec_feedback_pure.zig"),
+    }
+    missing = [k for k, v in checks.items() if not v]
+    if missing:
+        return "fail", "power policy wiring missing: " + ", ".join(missing)
+    return "pass", "policy evaluated per frame; iOS link capped; previews/redraws bounded"

@@ -167,21 +167,22 @@ pub fn renderWorkspaceModals() void {
     const workspace = @import("workspace.zig");
 
     // ═══════════════════════════════════════════════════════
-    // SAVE WORKSPACE MODAL — one dialog language app-wide: windowHeader +
+    // SAVE WORKSPACE MODAL — one dialog language app-wide: components.dialogHeader +
     // bg_surface + radius.lg (matches the stream-key popover / sub picker).
     // ═══════════════════════════════════════════════════════
     if (state.app.ws_save_open) {
         const dialog_size = theme.fitWindowSize(.{ .w = 360, .h = 120 }, .{ .w = 230, .h = 110 });
         var win = dvui.floatingWindow(@src(), .{
             .modal = true,
+            .modal_alpha = components.backdropAlpha(),
             .open_flag = &state.app.ws_save_open,
-        }, .{
+        }, components.dialogOptions(.{
             .min_size_content = dialog_size,
             .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
             .corners = dvui.CornerRect.all(theme.radius.lg),
-        });
+        }));
         defer win.deinit();
-        win.dragAreaSet(dvui.windowHeader("Save Workspace", "", &state.app.ws_save_open));
+        win.dragAreaSet(components.dialogHeader("Save Workspace", &state.app.ws_save_open));
 
         // Fade the dialog content in (dvui floating windows have no built-in
         // open animation; AnimateWidget self-drives its repaints).
@@ -265,14 +266,15 @@ pub fn renderWorkspaceModals() void {
         const dialog_size = theme.fitWindowSize(.{ .w = 360, .h = 120 }, .{ .w = 230, .h = 110 });
         var win = dvui.floatingWindow(@src(), .{
             .modal = true,
+            .modal_alpha = components.backdropAlpha(),
             .open_flag = &state.app.ws_load_open,
-        }, .{
+        }, components.dialogOptions(.{
             .min_size_content = dialog_size,
             .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
             .corners = dvui.CornerRect.all(theme.radius.lg),
-        });
+        }));
         defer win.deinit();
-        win.dragAreaSet(dvui.windowHeader("Load Workspace", "", &state.app.ws_load_open));
+        win.dragAreaSet(components.dialogHeader("Load Workspace", &state.app.ws_load_open));
 
         var fade = dvui.animate(@src(), .{ .kind = .alpha, .duration = theme.motionDuration(theme.motion.fast), .easing = theme.motion.enter }, .{ .expand = .both });
         defer fade.deinit();

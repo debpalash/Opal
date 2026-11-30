@@ -5,6 +5,8 @@ const theme = @import("theme.zig");
 const state = @import("../core/state.zig");
 const library = @import("../services/local_library.zig");
 const layout = @import("local_library_layout_pure.zig");
+const components = @import("components.zig");
+const icons = @import("icons");
 
 var test_rows: [3]dvui.Rect.Physical = undefined;
 var test_editor_fields: [2]dvui.Rect.Physical = undefined;
@@ -132,26 +134,30 @@ var edit_title: [256]u8 = std.mem.zeroes([256]u8);
 var edit_kind: [16]u8 = std.mem.zeroes([16]u8);
 
 pub fn render() void {
+    // Premium pass: a quiet surface (no border), title-size heading, themed
+    // components throughout; Import folder is the panel's one primary action.
     var panel = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
         .background = true,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
         .corners = theme.dims.rad_md,
-        .padding = dvui.Rect.all(theme.spacing.md),
-        .margin = dvui.Rect.all(theme.spacing.lg),
+        .padding = dvui.Rect.all(theme.spacing.lg),
+        .margin = dvui.Rect.all(theme.spacing.xl),
     });
     defer panel.deinit();
 
     var header = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
     _ = dvui.label(@src(), "Local library", .{}, .{
         .expand = .horizontal,
-        .font = dvui.themeGet().font_heading,
+        .gravity_y = 0.5,
+        .font = dvui.themeGet().font_heading.withSize(theme.font_size.title).withWeight(.bold),
         .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
     });
-    if (dvui.button(@src(), if (library.scanning.load(.acquire)) "Scanning…" else "Scan files", .{}, .{
-        .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
-        .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary),
-    }) and !library.scanning.load(.acquire)) library.scanAsync();
+    {
+        var right = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
+        defer right.deinit();
+        if (components.iconActionButton(@src(), icons.tvg.lucide.@"refresh-cw", if (library.scanning.load(.acquire)) "Scanning…" else "Scan files", .secondary, 60101) and !library.scanning.load(.acquire)) library.scanAsync();
+    }
     if (@import("builtin").is_test) test_rows[0] = header.data().borderRectScale().r;
     header.deinit();
 
@@ -170,7 +176,7 @@ pub fn render() void {
         .corners = theme.dims.rad_sm,
     });
     root_entry.deinit();
-    if (dvui.button(@src(), "Import folder", .{}, .{ .color_fill = @import("color_compat.zig").wrap(theme.colors.accent), .color_text = @import("color_compat.zig").wrap(theme.colors.text_on_accent) })) {
+    if (components.actionButton(@src(), "Import folder", .primary, 60102)) {
         if (library.addRoot(std.mem.sliceTo(&root_buf, 0))) {
             @memset(&root_buf, 0);
             library.scanAsync();
@@ -183,14 +189,26 @@ pub fn render() void {
     var roots: [library.MAX_ROOTS]library.Root = undefined;
     const root_count = loadRoots(&roots);
     for (roots[0..root_count], 0..) |*root, index| {
-        var root_row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal });
+        var root_row = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .id_extra = index,
+            .expand = .horizontal,
+            .padding = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.xxs },
+        });
         defer root_row.deinit();
+        dvui.icon(@src(), "Media folder", icons.tvg.lucide.folder, .{}, .{
+            .id_extra = index,
+            .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary),
+            .min_size_content = theme.iconSize(.sm),
+            .gravity_y = 0.5,
+            .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
+        });
         _ = dvui.labelNoFmt(@src(), root.path[0..root.path_len], .{}, .{
             .id_extra = index,
             .expand = .horizontal,
+            .gravity_y = 0.5,
             .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary),
         });
-        if (dvui.button(@src(), "Remove", .{}, .{ .id_extra = index, .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated) })) {
+        if (components.iconButton(@src(), icons.tvg.lucide.@"trash-2", "Remove media folder", false)) {
             if (library.removeRoot(root.id)) state.showToast("Media folder removed");
             break;
         }
@@ -207,10 +225,12 @@ pub fn render() void {
         .corners = theme.dims.rad_sm,
     });
     search.deinit();
-    if (dvui.button(@src(), if (duplicates_only) "Likely duplicates: on" else "Likely duplicates: off", .{}, .{
-        .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
-        .color_text = @import("color_compat.zig").wrap(if (duplicates_only) theme.colors.accent else theme.colors.text_secondary),
-    })) duplicates_only = !duplicates_only;
+    // On/off → themed compact toggle (CLAUDE.md), not a label-swapping button.
+    {
+        var toggle = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5, .margin = .{ .x = theme.spacing.sm, .y = 0, .w = 0, .h = 0 } });
+        defer toggle.deinit();
+        components.compactToggle(@src(), "Likely duplicates", &duplicates_only);
+    }
     if (@import("builtin").is_test) test_rows[2] = controls.data().borderRectScale().r;
     controls.deinit();
     if (duplicates_only and @import("../services/phash.zig").hashing.load(.acquire))
@@ -226,7 +246,7 @@ pub fn render() void {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .id_extra = index,
             .expand = .horizontal,
-            .padding = .{ .x = 4, .y = 5, .w = 4, .h = 5 },
+            .padding = .{ .x = theme.spacing.xs, .y = theme.spacing.xs, .w = theme.spacing.xs, .h = theme.spacing.xs },
             .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
             .border = .{ .x = 0, .y = 0, .w = 0, .h = 1 },
         });
@@ -234,6 +254,7 @@ pub fn render() void {
         _ = dvui.labelNoFmt(@src(), item.title[0..item.title_len], .{}, .{
             .id_extra = index,
             .expand = .horizontal,
+            .gravity_y = 0.5,
             .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
         });
         var meta_buf: [80]u8 = undefined;
@@ -241,8 +262,9 @@ pub fn render() void {
             item.size / (1024 * 1024),
             layout.duplicateLabel(item.duplicate_count, item.visual_count),
         }) catch "";
-        _ = dvui.labelNoFmt(@src(), meta, .{}, .{ .id_extra = index, .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary) });
-        if (dvui.button(@src(), "Edit", .{}, .{ .id_extra = index, .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated) })) {
+        _ = dvui.labelNoFmt(@src(), meta, .{}, .{ .id_extra = index, .gravity_y = 0.5, .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary) });
+        // Secondary action stays a quiet glyph (rule 3), not a filled button.
+        if (components.iconButton(@src(), icons.tvg.lucide.pencil, "Edit title and type", false)) {
             edit_id = item.id;
             @memset(&edit_title, 0);
             @memcpy(edit_title[0..item.title_len], item.title[0..item.title_len]);
@@ -266,7 +288,9 @@ fn renderEditor() void {
         .expand = .horizontal,
         .background = true,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
+        .corners = theme.dims.rad_sm,
         .padding = dvui.Rect.all(theme.spacing.sm),
+        .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = 0 },
     });
     defer editor.deinit();
     var fields = dvui.box(@src(), .{ .dir = if (stacked) .vertical else .horizontal }, .{ .expand = .horizontal });
@@ -286,13 +310,13 @@ fn renderEditor() void {
     if (@import("builtin").is_test) test_editor_fields[1] = kind.data().borderRectScale().r;
     kind.deinit();
     fields.deinit();
-    var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+    var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = 0 } });
     defer actions.deinit();
-    if (dvui.button(@src(), "Save", .{}, .{ .color_fill = @import("color_compat.zig").wrap(theme.colors.accent), .color_text = @import("color_compat.zig").wrap(theme.colors.text_on_accent) })) {
+    if (components.actionButton(@src(), "Save", .primary, 60103)) {
         if (library.correct(edit_id, std.mem.sliceTo(&edit_title, 0), std.mem.sliceTo(&edit_kind, 0))) {
             state.showToast("Metadata saved");
             edit_id = 0;
         } else state.showToast("Use a supported media type");
     }
-    if (dvui.button(@src(), "Cancel", .{}, .{ .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface) })) edit_id = 0;
+    if (components.actionButton(@src(), "Cancel", .secondary, 60104)) edit_id = 0;
 }

@@ -21,6 +21,7 @@ const lang_learn_tab = @import("settings/lang_learn.zig");
 const scripts_tab = @import("settings/scripts.zig");
 const file_assoc_tab = @import("settings/file_assoc.zig");
 const webui_tab = @import("settings/webui.zig");
+const phone_settings = @import("settings/phone.zig");
 
 // Run an osascript "Run in Terminal" launch off the render thread so the frame
 // never blocks waiting on Terminal.app. The script string is copied into a
@@ -163,8 +164,33 @@ pub fn renderSettingsContent() void {
     const region_w = outer.data().rect.w;
     const compact = region_w > 1 and region_w < 640;
 
+    // Phones: ONE pane — section list, then a section with a back control.
+    if (phone_settings.active(region_w)) return phone_settings.render(outer.data().id, &nav_tabs, &renderRightPane);
     renderLeftNav(compact);
     renderRightPane(compact);
+}
+
+/// Settings sections, in nav order (two-pane rail and the phone list).
+pub const NavTab = struct { tab: state.SettingsTab, label: []const u8, icon: []const u8 };
+pub const nav_tabs = [_]NavTab{
+    .{ .tab = .General, .label = "General", .icon = icons.tvg.lucide.@"sliders-horizontal" },
+    .{ .tab = .Profiles, .label = "Profiles", .icon = icons.tvg.lucide.@"users-round" },
+    .{ .tab = .Playback, .label = "Playback", .icon = icons.tvg.lucide.play },
+    .{ .tab = .Subtitles, .label = "Subtitles", .icon = icons.tvg.lucide.captions },
+    .{ .tab = .Network, .label = "Network", .icon = icons.tvg.lucide.wifi },
+    .{ .tab = .Storage, .label = "Storage", .icon = icons.tvg.lucide.@"hard-drive" },
+    .{ .tab = .WebUi, .label = "Web UI", .icon = icons.tvg.lucide.globe },
+    .{ .tab = .Scripts, .label = "AI & Scripts", .icon = icons.tvg.lucide.sparkles },
+    .{ .tab = .AI, .label = "AI & Voice", .icon = icons.tvg.lucide.@"message-square-text" },
+    .{ .tab = .LangLearn, .label = "Language", .icon = icons.tvg.lucide.languages },
+    .{ .tab = .FileAssoc, .label = "File Types", .icon = icons.tvg.lucide.@"file-cog" },
+    .{ .tab = .LiveTv, .label = "Live TV", .icon = icons.tvg.lucide.tv },
+    .{ .tab = .About, .label = "About", .icon = icons.tvg.lucide.info },
+};
+
+/// Desktop-only sections (no Web UI server, scripts or file associations on mobile).
+pub fn hiddenOnMobile(tab: state.SettingsTab) bool {
+    return tab == .WebUi or tab == .Scripts or tab == .FileAssoc;
 }
 
 // ── Left navigator (search box + vertical tab list) ──
@@ -202,30 +228,10 @@ fn renderLeftNav(compact: bool) void {
     var categories = dvui.scrollArea(@src(), .{ .horizontal = .none, .vertical = .auto, .vertical_bar = .auto_overlay }, .{ .expand = .both, .background = false });
     defer categories.deinit();
     // ── Tab list ──
-    const nav_tabs = [_]struct {
-        tab: state.SettingsTab,
-        label: []const u8,
-        icon: []const u8,
-    }{
-        .{ .tab = .General, .label = "General", .icon = icons.tvg.lucide.@"sliders-horizontal" },
-        .{ .tab = .Profiles, .label = "Profiles", .icon = icons.tvg.lucide.@"users-round" },
-        .{ .tab = .Playback, .label = "Playback", .icon = icons.tvg.lucide.play },
-        .{ .tab = .Subtitles, .label = "Subtitles", .icon = icons.tvg.lucide.captions },
-        .{ .tab = .Network, .label = "Network", .icon = icons.tvg.lucide.wifi },
-        .{ .tab = .Storage, .label = "Storage", .icon = icons.tvg.lucide.@"hard-drive" },
-        .{ .tab = .WebUi, .label = "Web UI", .icon = icons.tvg.lucide.globe },
-        .{ .tab = .Scripts, .label = "AI & Scripts", .icon = icons.tvg.lucide.sparkles },
-        .{ .tab = .AI, .label = "AI & Voice", .icon = icons.tvg.lucide.@"message-square-text" },
-        .{ .tab = .LangLearn, .label = "Language", .icon = icons.tvg.lucide.languages },
-        .{ .tab = .FileAssoc, .label = "File Types", .icon = icons.tvg.lucide.@"file-cog" },
-        .{ .tab = .LiveTv, .label = "Live TV", .icon = icons.tvg.lucide.tv },
-        .{ .tab = .About, .label = "About", .icon = icons.tvg.lucide.info },
-    };
-
     var any_match = false;
     for (nav_tabs, 0..) |nt, idx| {
         if (comptime @import("../core/platform_pure.zig").mobile) {
-            if (nt.tab == .WebUi or nt.tab == .Scripts or nt.tab == .FileAssoc) continue;
+            if (hiddenOnMobile(nt.tab)) continue;
         }
         // Filter by search query — also surface the tab if a section/setting
         // inside it would match (cheap heuristic: also match against the tab
@@ -357,6 +363,9 @@ fn navTabRow(tab: state.SettingsTab, label: []const u8, icon: []const u8, id_ext
 
 // ── Right pane (scrollable content area) ──
 
+/// Max readable width of the settings column (content only, gutters extra).
+const SETTINGS_CONTENT_W: f32 = 720;
+
 fn renderRightPane(compact: bool) void {
     var pane = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .both,
@@ -390,18 +399,16 @@ fn renderRightPane(compact: bool) void {
     });
     defer centre.deinit();
 
+    // Readable column: capped at SETTINGS_CONTENT_W and centred on wide
+    // windows, with the page gutter (spacing.xl) all round. Compact keeps a
+    // tighter lg gutter so segments and fields get usable width.
+    const gutter: f32 = if (compact) theme.spacing.lg else theme.spacing.xl;
     var content = dvui.box(@src(), .{ .dir = .vertical }, .{
         .min_size_content = .{ .w = 0, .h = 0 },
-        .max_size_content = .{ .w = 840, .h = std.math.floatMax(f32) },
+        .max_size_content = .{ .w = SETTINGS_CONTENT_W + 2 * gutter, .h = std.math.floatMax(f32) },
         .expand = .horizontal,
-        // Compact: lg horizontal / md vertical instead of xl all-round, so the
-        // pane breathes less and controls (segments) get more usable width.
-        .padding = .{
-            .x = theme.spacing.lg,
-            .y = theme.spacing.md,
-            .w = theme.spacing.lg,
-            .h = theme.spacing.md,
-        },
+        .gravity_x = 0.5,
+        .padding = .{ .x = gutter, .y = gutter, .w = gutter, .h = gutter },
     });
     defer content.deinit();
 
@@ -471,7 +478,7 @@ pub fn renderAIContent() void {
     // Scrollable content
     var scroll = dvui.scrollArea(@src(), .{}, .{
         .expand = .both,
-        .padding = .{ .x = theme.spacing.md, .y = theme.spacing.sm, .w = theme.spacing.md, .h = theme.spacing.sm },
+        .padding = .{ .x = theme.spacing.xl, .y = theme.spacing.xl, .w = theme.spacing.xl, .h = theme.spacing.xl },
         .background = true,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
     });
@@ -482,7 +489,8 @@ pub fn renderAIContent() void {
     defer centre.deinit();
     var content = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
-        .max_size_content = .{ .w = 760, .h = std.math.floatMax(f32) },
+        .gravity_x = 0.5,
+        .max_size_content = .{ .w = SETTINGS_CONTENT_W, .h = std.math.floatMax(f32) },
     });
     defer content.deinit();
 
@@ -565,15 +573,52 @@ pub fn openExternal(url: []const u8) void {
 
 pub fn sectionHeader(comptime title: []const u8, comptime subtitle: []const u8, id_extra: usize, src: std.builtin.SourceLocation) void {
     sectionheader_seq +%= 1;
-    var wrap = dvui.box(src, .{ .dir = .vertical }, .{ .id_extra = id_extra, .expand = .horizontal });
+    var wrap = dvui.box(src, .{ .dir = .vertical }, .{
+        .id_extra = id_extra,
+        .expand = .horizontal,
+        // Section rhythm: every group after the first opens spacing.xxl below
+        // the previous one (this margin + the label's own md top padding).
+        .margin = .{ .x = 0, .y = if (sectionheader_seq > 1) theme.spacing.xxl - theme.spacing.md else 0, .w = 0, .h = 0 },
+    });
     defer wrap.deinit();
     if (state.app.settings_tab == .About) {
         components.sectionHeader(title);
         if (subtitle.len > 0) dvui.labelNoFmt(@src(), subtitle, .{}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary), .margin = .{ .h = theme.spacing.sm } });
         return;
     }
-    const glyph = if (std.mem.indexOf(u8, title, "Audio") != null) icons.tvg.lucide.volume else if (std.mem.indexOf(u8, title, "Video") != null) icons.tvg.lucide.film else if (std.mem.indexOf(u8, title, "Plugins") != null) icons.tvg.lucide.puzzle else if (std.mem.indexOf(u8, title, "Interface") != null) icons.tvg.lucide.palette else if (std.mem.indexOf(u8, title, "Streaming") != null) icons.tvg.lucide.wifi else if (std.mem.indexOf(u8, title, "Shortcuts") != null) icons.tvg.lucide.keyboard else if (std.mem.indexOf(u8, title, "Capture") != null) icons.tvg.lucide.camera else icons.tvg.lucide.@"sliders-horizontal";
-    @import("service_surfaces.zig").section(@src(), title, subtitle, glyph);
+    // Typographic hierarchy, not a box: the shared uppercase tertiary label,
+    // with the subtitle behind a quiet info toggle (unchanged behaviour).
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = sectionheader_seq, .expand = .horizontal });
+    var show_help = dvui.dataGet(null, row.data().id, "section_help", bool) orelse false;
+    {
+        var label_col = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+        defer label_col.deinit();
+        components.sectionHeader(title);
+    }
+    if (subtitle.len > 0) {
+        var help: dvui.WidgetData = undefined;
+        const clicked = dvui.buttonIcon(@src(), "Section help", icons.tvg.lucide.info, .{}, .{}, .{
+            .data_out = &help,
+            .color_fill = @import("color_compat.zig").wrap(theme.transparent),
+            .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
+            .color_fill_press = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
+            .color_text = @import("color_compat.zig").wrap(if (show_help) theme.colors.text_secondary else theme.colors.text_tertiary),
+            .border = dvui.Rect.all(0),
+            .corners = dvui.CornerRect.all(theme.radius.sm),
+            .min_size_content = theme.iconSize(.xs),
+            .padding = dvui.Rect.all(theme.spacing.xxs),
+            // Sits on the label's baseline band (sectionHeader pads md above, xs below).
+            .margin = .{ .x = theme.spacing.xs, .y = theme.spacing.md, .w = 0, .h = theme.spacing.xs },
+            .gravity_y = 0.5,
+        });
+        components.tip(@src(), help, subtitle);
+        if (clicked) {
+            show_help = !show_help;
+            dvui.dataSet(null, row.data().id, "section_help", show_help);
+        }
+    }
+    row.deinit();
+    if (show_help and subtitle.len > 0) components.bodyText(@src(), subtitle, theme.colors.text_secondary);
 }
 
 /// Inline single-line label used above a control row.  Color is
@@ -706,15 +751,16 @@ pub fn renderCheatSheet() void {
 
     var win = dvui.floatingWindow(@src(), .{
         .modal = true,
+        .modal_alpha = components.backdropAlpha(),
         .open_flag = &state.app.cheatsheet_open,
-    }, .{
+    }, components.dialogOptions(.{
         .min_size_content = dialog_size,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
         .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
-    });
+    }));
     defer win.deinit();
 
-    win.dragAreaSet(dvui.windowHeader("Keyboard Shortcuts", "", &state.app.cheatsheet_open));
+    win.dragAreaSet(components.dialogHeader("Keyboard Shortcuts", &state.app.cheatsheet_open));
 
     // Scroll area — without it the ~60-row list (at 1.4× scale) exceeded any
     // normal window height and dvui simply clipped the bottom half of the
@@ -787,24 +833,26 @@ pub fn renderCheatSheet() void {
         });
         defer row.deinit();
 
-        // Key label (fixed width feel via padding)
+        // Key label (fixed width feel via padding) — primary ink; the
+        // description recedes to secondary. Accent is for actions only.
         _ = dvui.label(@src(), "{s}", .{sc[0]}, .{
             .id_extra = idx,
-            .color_text = @import("color_compat.zig").wrap(theme.colors.accent),
+            .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
             .min_size_content = .{ .w = 140, .h = 0 },
         });
 
         _ = dvui.label(@src(), "{s}", .{sc[1]}, .{
             .id_extra = idx + 1000,
-            .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
+            .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary),
         });
     }
 
     // ── AI chat keyword shortcuts ──
-    _ = dvui.label(@src(), "AI Keywords (type in input)", .{}, .{
-        .color_text = @import("color_compat.zig").wrap(theme.colors.accent),
-        .margin = .{ .y = theme.spacing.lg },
-    });
+    {
+        var kw_head = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .margin = .{ .y = theme.spacing.sm } });
+        defer kw_head.deinit();
+        components.sectionHeader("AI Keywords (type in input)");
+    }
 
     const kw = [_][2][]const u8{
         .{ "play X", "Search + play best match" },
@@ -833,12 +881,12 @@ pub fn renderCheatSheet() void {
         defer row.deinit();
         _ = dvui.label(@src(), "{s}", .{k[0]}, .{
             .id_extra = idx,
-            .color_text = @import("color_compat.zig").wrap(theme.colors.accent),
+            .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
             .min_size_content = .{ .w = 180, .h = 0 },
         });
         _ = dvui.label(@src(), "{s}", .{k[1]}, .{
             .id_extra = idx + 6000,
-            .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
+            .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary),
         });
     }
 }
@@ -872,16 +920,17 @@ pub fn renderDepsModal() void {
     const dialog_size = theme.fitWindowSize(.{ .w = 580, .h = 400 }, .{ .w = 280, .h = 200 });
     var win = dvui.floatingWindow(@src(), .{
         .modal = true,
+        .modal_alpha = components.backdropAlpha(),
         .open_flag = &state.app.deps_modal_open,
-    }, .{
+    }, components.dialogOptions(.{
         .min_size_content = dialog_size,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
         .color_border = @import("color_compat.zig").wrap(theme.colors.accent),
         .corners = theme.dims.rad_xl,
-    });
+    }));
     defer win.deinit();
 
-    win.dragAreaSet(dvui.windowHeader("Setup", "", &state.app.deps_modal_open));
+    win.dragAreaSet(components.dialogHeader("Setup", &state.app.deps_modal_open));
 
     // Scrollable — on short windows the bottom rows (and their Download
     // buttons) were silently clipped.
@@ -931,7 +980,7 @@ pub fn renderDepsModal() void {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .id_extra = i,
             .expand = .horizontal,
-            .padding = .{ .x = theme.spacing.xs, .y = 6, .w = theme.spacing.xs, .h = 6 },
+            .padding = .{ .x = theme.spacing.xs, .y = theme.spacing.sm, .w = theme.spacing.xs, .h = theme.spacing.sm },
             .margin = .{ .y = 1 },
         });
         defer row.deinit();
@@ -946,7 +995,7 @@ pub fn renderDepsModal() void {
                 .color_text = @import("color_compat.zig").wrap(theme.colors.warning),
                 .min_size_content = .{ .w = 18, .h = 18 },
                 .gravity_y = 0.5,
-                .margin = .{ .w = 10 },
+                .margin = .{ .w = theme.spacing.md },
             });
         } else {
             const icon_data = if (r.ok)
@@ -958,7 +1007,7 @@ pub fn renderDepsModal() void {
                 .color_text = @import("color_compat.zig").wrap(if (r.ok) theme.colors.success else theme.colors.danger),
                 .min_size_content = .{ .w = 18, .h = 18 },
                 .gravity_y = 0.5,
-                .margin = .{ .w = 10 },
+                .margin = .{ .w = theme.spacing.md },
             });
         }
         _ = dvui.label(@src(), "{s}", .{r.name}, .{
@@ -1077,7 +1126,7 @@ pub fn renderDepsModal() void {
                 var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
                     .id_extra = 9000 + gi,
                     .expand = .horizontal,
-                    .padding = .{ .x = theme.spacing.xs, .y = 6, .w = theme.spacing.xs, .h = 6 },
+                    .padding = .{ .x = theme.spacing.xs, .y = theme.spacing.sm, .w = theme.spacing.xs, .h = theme.spacing.sm },
                     .margin = .{ .y = 1 },
                 });
                 defer row.deinit();
@@ -1100,7 +1149,7 @@ pub fn renderDepsModal() void {
                     .color_text = @import("color_compat.zig").wrap(icon_color),
                     .min_size_content = .{ .w = 18, .h = 18 },
                     .gravity_y = 0.5,
-                    .margin = .{ .w = 10 },
+                    .margin = .{ .w = theme.spacing.md },
                 });
                 _ = dvui.label(@src(), "{s}", .{r.name}, .{
                     .id_extra = 9100 + gi,
@@ -1165,7 +1214,7 @@ pub fn renderDepsModal() void {
     if (cmd.len > 0 and @import("builtin").os.tag == .macos) {
         _ = dvui.label(@src(), "Install missing with Homebrew:", .{}, .{
             .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
-            .margin = .{ .y = 14 },
+            .margin = .{ .y = theme.spacing.md },
         });
         // Code block — a single fill tier delimits it (no border).
         var code_row = dvui.box(@src(), .{ .dir = .horizontal }, .{
@@ -1246,7 +1295,7 @@ pub fn renderDepsModal() void {
     // Footer row: auto-recheck hint + skip button
     var footer = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .expand = .horizontal,
-        .margin = .{ .y = 14 },
+        .margin = .{ .y = theme.spacing.md },
     });
     defer footer.deinit();
 
@@ -1284,14 +1333,14 @@ pub fn renderMediaInfo() void {
     const dialog_size = theme.fitWindowSize(.{ .w = 420, .h = 320 }, .{ .w = 240, .h = 180 });
     var win = dvui.floatingWindow(@src(), .{
         .open_flag = &state.app.media_info_open,
-    }, .{
+    }, components.dialogOptions(.{
         .min_size_content = dialog_size,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
         .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
-    });
+    }));
     defer win.deinit();
 
-    win.dragAreaSet(dvui.windowHeader("Media Info", "", &state.app.media_info_open));
+    win.dragAreaSet(components.dialogHeader("Media Info", &state.app.media_info_open));
 
     var info_scale: f32 = 1.3;
     var scale_w = dvui.scale(@src(), .{ .scale = &info_scale }, .{ .expand = .both });
@@ -1432,7 +1481,7 @@ pub fn renderMusicConnection() void {
             .color_fill = @import("color_compat.zig").wrap(theme.colors.accent),
             .color_text = @import("color_compat.zig").wrap(theme.colors.text_on_accent),
             .corners = theme.dims.rad_sm,
-            .padding = .{ .x = theme.spacing.md, .y = 5, .w = theme.spacing.md, .h = 5 },
+            .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.xs },
         })) {
             music.saveConfig();
         }

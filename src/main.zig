@@ -1727,6 +1727,16 @@ fn appFrame() !dvui.App.Result {
         if (dvui_win) |win| {
             const sdl_win: ?*c.sdl.SDL_Window = @ptrCast(win.backend.impl.window);
             titlebar.ensureEnabled(sdl_win);
+            // macOS opt-in unified title bar, applied once after config loads.
+            if (comptime builtin.os.tag == .macos) {
+                const Unify = struct {
+                    var done = false;
+                };
+                if (!Unify.done and state.app.config_loaded.load(.acquire)) {
+                    Unify.done = true;
+                    if (state.app.unified_titlebar) @import("ui/shell.zig").mac_titlebar_inset = @import("macos/app_menu.zig").unifyTitlebar(@ptrCast(sdl_win));
+                }
+            }
         }
         // The page-shell player renders this strip inside its own hover layer,
         // allowing video to occupy the pixels behind it. Other routes retain

@@ -83,14 +83,14 @@ pub fn renderRecapCard() void {
         .window_avoid = .none,
         .open_flag = &open,
         .resize = .none,
-    }, .{
+    }, components.dialogOptions(.{
         .min_size_content = size,
         .max_size_content = dvui.Options.MaxSize.size(size),
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
         .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
         .border = dvui.Rect.all(1),
         .corners = theme.dims.rad_lg,
-    });
+    }));
     defer win.deinit();
     win.autoPosition();
 
@@ -101,7 +101,7 @@ pub fn renderRecapCard() void {
     else
         "Previously on…";
     var safe_title: [220]u8 = undefined;
-    win.dragAreaSet(dvui.windowHeader(text_mod.safeUtf8Buf(title, &safe_title), "", &open));
+    win.dragAreaSet(components.dialogHeader(text_mod.safeUtf8Buf(title, &safe_title), &open));
     if (!open) {
         recap.card_open = false;
         return;

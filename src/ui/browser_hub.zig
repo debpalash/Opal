@@ -499,11 +499,11 @@ pub fn renderWorkspaceModal() void {
         }
     }
     const size = theme.fitWindowSize(.{ .w = 880, .h = 620 }, .{ .w = 260, .h = 180 });
-    var window = dvui.floatingWindow(@src(), .{ .modal = true, .center_on = dvui.windowRect(), .window_avoid = .none, .open_flag = &workspace_open, .resize = .none }, .{ .min_size_content = size, .max_size_content = dvui.Options.MaxSize.size(size), .color_fill = .{ .color = theme.colors.bg_surface }, .color_text = .{ .color = theme.colors.text_primary }, .corners = theme.dims.rad_lg, .border = dvui.Rect.all(1), .color_border = .{ .color = theme.colors.border_subtle } });
+    var window = dvui.floatingWindow(@src(), .{ .modal = true, .modal_alpha = components.backdropAlpha(), .center_on = dvui.windowRect(), .window_avoid = .none, .open_flag = &workspace_open, .resize = .none }, components.dialogOptions(.{ .min_size_content = size, .max_size_content = dvui.Options.MaxSize.size(size), .color_fill = .{ .color = theme.colors.bg_surface }, .color_text = .{ .color = theme.colors.text_primary }, .corners = theme.dims.rad_lg, .border = dvui.Rect.all(1), .color_border = .{ .color = theme.colors.border_subtle } }));
     defer window.deinit();
     window.autoPosition();
     window.autoSize();
-    window.dragAreaSet(dvui.windowHeader("Browser connections", "", &workspace_open));
+    window.dragAreaSet(components.dialogHeader("Browser connections", &workspace_open));
     if (@import("builtin").is_test) workspace_modal_for_test = window.data().borderRectScale().r;
     renderHub();
 }

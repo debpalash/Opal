@@ -544,9 +544,10 @@ pub fn renderGrid() !void {
             .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary),
         });
         // Bounded, not per-frame: an unbounded refresh here pinned the whole app
-        // at max frame rate for the entire duration of a stream lookup.
+        // at max frame rate for the entire duration of a stream lookup. The
+        // timer alone drives the next frame; a dvui.refresh beside it undid the
+        // bound (refresh = "another frame now", every frame).
         @import("components.zig").animatedRefresh(33_000);
-        dvui.refresh(null, @src(), null);
         return;
     }
     if (state.app.players.items.len == 0) {
@@ -1507,7 +1508,6 @@ pub fn renderGrid() !void {
                     // Same bound as the finding-stream overlay above: an active
                     // load must not drive an unbounded redraw loop.
                     @import("components.zig").animatedRefresh(33_000);
-                    dvui.refresh(null, @src(), null);
                 } else {
                     var is_audio_only = false;
                     if (p.torrent_is_ready) {

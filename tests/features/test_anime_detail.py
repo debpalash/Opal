@@ -49,7 +49,10 @@ def test_anime_detail_parity():
 
         # ── Rich header: poster (reused lazy tex) + title + meta + synopsis ──
         "header reuses lazy poster": "poster.uploadIfReady(&item.poster_pixels, item.poster_w, item.poster_h, &item.poster_tex)" in anime,
-        "header meta type/year/eps": '"{s}{d} eps"' in anime,
+        # Premium pass: the meta row is components.metaLine (one separator
+        # style), so the hand-joined "{s}{d} eps" format became "{d} eps".
+        "header meta type/year/eps": "components.metaLine(@src(), &.{ r.atype" in anime
+            and '"{d} eps"' in anime,
         "header airing chip": '"Airing"' in anime,
         "header synopsis wrapped": "r.overview[0..@min(r.overview_len, r.overview.len)]" in anime,
 

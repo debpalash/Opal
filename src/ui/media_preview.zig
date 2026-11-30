@@ -44,6 +44,9 @@ pub const Player = struct {
             .{ "network-timeout", "12" },       .{ "ytdl", "no" },
         };
         for (opts) |opt| _ = c.mpv_set_option_string(handle, opt[0], opt[1]);
+        // Same decoder choice as the main player (hardware with copy-back):
+        // a looping 720p preview decoded in software kept a CPU core busy.
+        _ = c.mpv_set_option_string(handle, "hwdec", @import("../player/hwdec_feedback_pure.zig").optionValue(@import("../core/state.zig").app.hwdec_enabled, @import("builtin").abi.isAndroid(), true));
         var ref: [2049]u8 = undefined;
         if (referer.len > 0) if (@import("opal-fmt").bufPrintZ(&ref, "{s}", .{referer})) |z| {
             _ = c.mpv_set_option_string(handle, "referrer", z);
@@ -129,7 +132,9 @@ pub const Player = struct {
                 if (self.texture) |tex| self.ready = @import("../core/sdl_result_pure.zig").succeeded(sdl.SDL_UpdateTexture(@ptrCast(@alignCast(tex.ptr)), null, pixels.ptr, width * 4));
             }
         }
-        if (!self.paused and !self.failed) @import("components.zig").animatedRefresh(16_667);
+        // Muted ambient preview: 30 Hz covers 24/25/30 fps sources and halves
+        // the full-window repaints a 60 Hz poll cost (policy floors it further).
+        if (!self.paused and !self.failed) @import("components.zig").animatedRefresh(33_333);
         if (self.ready) if (self.texture) |tex| {
             _ = dvui.image(@src(), .{ .source = .{ .texture = tex } }, .{ .gravity_x = 0.5, .gravity_y = 0.5, .min_size_content = .{ .w = w, .h = h }, .max_size_content = .{ .w = w, .h = h } });
             return true;
