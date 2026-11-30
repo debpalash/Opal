@@ -164,16 +164,19 @@ fn doSearch(query: []const u8, lang: []const u8) void {
         // worker thread (doDownload is just two more curl calls).
         if (auto_mode) {
             auto_mode = false;
-            var best_idx: usize = 0;
+            // Only results whose release name matches the query qualify — a
+            // loose free-text hit must not be loaded unasked.
+            var best_idx: ?usize = null;
             var best_dl: i32 = -1;
             for (results[0..result_count], 0..) |r, idx| {
                 if (r.ai_translated) continue;
+                if (!sp.releaseMatchesQuery(query, r.release[0..r.release_len])) continue;
                 if (r.download_count > best_dl) {
                     best_dl = r.download_count;
                     best_idx = idx;
                 }
             }
-            doDownload(results[best_idx].file_id);
+            if (best_idx) |bi| doDownload(results[bi].file_id) else logs.pushLog("info", "subs", "Auto subtitles: no release matched this title — skipped", false);
         }
     }
 }
@@ -386,6 +389,8 @@ fn doDownload(file_id: i64) void {
         return;
     }
 
+    stripAdsInPlace(sub_path);
+
     // Load into mpv
     if (state.app.active_player_idx < state.app.players.items.len) {
         const p = state.app.players.items[state.app.active_player_idx];
@@ -397,6 +402,18 @@ fn doDownload(file_id: i64) void {
 
     state.showToast("Subtitle loaded");
     logs.pushLog("info", "subs", "Subtitle downloaded and loaded", false);
+}
+
+/// Rewrite a downloaded .srt without provider ad cues (sp.stripAdCues). Best
+/// effort: on any read/alloc failure the file is left as downloaded.
+fn stripAdsInPlace(path: []const u8) void {
+    const raw = io_g.cwdReadFileAlloc(path, alloc, 4 * 1024 * 1024) catch return;
+    defer alloc.free(raw);
+    const out = alloc.alloc(u8, raw.len) catch return;
+    defer alloc.free(out);
+    const cleaned = sp.stripAdCues(raw, out) orelse return;
+    if (cleaned.len == raw.len) return;
+    io_g.cwdWriteFile(.{ .sub_path = path, .data = cleaned }) catch {};
 }
 
 // ── Auto-search from currently playing file ──
@@ -652,6 +669,8 @@ fn doSubdlDownload(url_path: []const u8) void {
         logs.pushLog("warn", "subs", "Subdl ZIP contained no subtitle file", true);
         return;
     };
+
+    stripAdsInPlace(srt);
 
     if (state.app.active_player_idx < state.app.players.items.len) {
         const p = state.app.players.items[state.app.active_player_idx];
