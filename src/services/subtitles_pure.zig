@@ -788,3 +788,100 @@ test "osRestResults survives escaped quotes in MovieName (backslash-title regres
     const dn = unescapeJsonString(out[0].name, &disp);
     try std.testing.expectEqualStrings("\"X-Men '97\" A Force to Be Reckoned With", disp[0..dn]);
 }
+
+// ── Auto-download guards ──
+
+fn lowerAscii(ch: u8) u8 {
+    return if (ch >= 'A' and ch <= 'Z') ch + 32 else ch;
+}
+
+fn containsFold(hay: []const u8, needle: []const u8) bool {
+    if (needle.len == 0 or needle.len > hay.len) return needle.len == 0;
+    var i: usize = 0;
+    while (i + needle.len <= hay.len) : (i += 1) {
+        var ok = true;
+        for (needle, 0..) |ch, j| {
+            if (lowerAscii(hay[i + j]) != lowerAscii(ch)) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
+/// Auto mode may only sub-add a result whose release name carries every
+/// significant query word (>= 3 chars, or any number). A bare free-text search
+/// for an untagged file returns *something*, and the old most-downloaded pick
+/// loaded an unrelated (ad-stuffed) subtitle onto a test clip.
+pub fn releaseMatchesQuery(query: []const u8, release: []const u8) bool {
+    var significant: usize = 0;
+    var it = std.mem.tokenizeAny(u8, query, " .-_()[]:,'\"");
+    while (it.next()) |word| {
+        const numeric = for (word) |ch| {
+            if (ch < '0' or ch > '9') break false;
+        } else true;
+        if (word.len < 3 and !numeric) continue;
+        significant += 1;
+        if (!containsFold(release, word)) return false;
+    }
+    return significant > 0;
+}
+
+test "releaseMatchesQuery rejects unrelated auto picks (Design check ad-subtitle regression)" {
+    try std.testing.expect(!releaseMatchesQuery("Design check", "Watch.Online.Movies.2019.720p"));
+    try std.testing.expect(releaseMatchesQuery("Sintel 2010", "Sintel.2010.1080p.BluRay"));
+    try std.testing.expect(releaseMatchesQuery("the office S02E03", "The.Office.US.S02E03.720p"));
+    try std.testing.expect(!releaseMatchesQuery("a", "anything"));
+    try std.testing.expect(!releaseMatchesQuery("", "anything"));
+}
+
+const ad_markers = [_][]const u8{ "osdb.link", "opensubtitles", "advertise your product", "watch online movies and series" };
+
+fn isAdCue(block: []const u8) bool {
+    for (ad_markers) |m| if (containsFold(block, m)) return true;
+    return false;
+}
+
+/// Drop SRT cues that are provider ads ("Watch Online Movies and Series for
+/// FREE / www.osdb.link", "Support us and become VIP member…"). Cues are
+/// blank-line separated; everything else is copied byte for byte. Returns the
+/// filtered slice of `out`, or null when `out` is too small.
+pub fn stripAdCues(srt: []const u8, out: []u8) ?[]const u8 {
+    var n: usize = 0;
+    var pos: usize = 0;
+    while (pos < srt.len) {
+        // A cue ends at the first blank line (\n\n or \r\n\r\n) or EOF.
+        var end = pos;
+        while (end < srt.len) : (end += 1) {
+            if (srt[end] == '\n') {
+                var k = end + 1;
+                if (k < srt.len and srt[k] == '\r') k += 1;
+                if (k >= srt.len or srt[k] == '\n') {
+                    end = @min(k + 1, srt.len);
+                    break;
+                }
+            }
+        }
+        const block = srt[pos..end];
+        if (!isAdCue(block)) {
+            if (n + block.len > out.len) return null;
+            @memcpy(out[n .. n + block.len], block);
+            n += block.len;
+        }
+        pos = end;
+    }
+    return out[0..n];
+}
+
+test "stripAdCues removes the osdb.link ad and keeps dialogue" {
+    const srt = "1\n00:00:01,000 --> 00:00:03,000\nWatch Online Movies and Series for FREE\nwww.osdb.link/lm\n\n2\n00:00:04,000 --> 00:00:05,000\nHello there.\n\n";
+    var buf: [512]u8 = undefined;
+    const got = stripAdCues(srt, &buf).?;
+    try std.testing.expectEqualStrings("2\n00:00:04,000 --> 00:00:05,000\nHello there.\n\n", got);
+    const crlf = "1\r\n00:00:01,000 --> 00:00:02,000\r\nKeep me\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\nOpenSubtitles.org ad\r\n\r\n";
+    try std.testing.expectEqualStrings("1\r\n00:00:01,000 --> 00:00:02,000\r\nKeep me\r\n\r\n", stripAdCues(crlf, &buf).?);
+    var tiny: [4]u8 = undefined;
+    try std.testing.expect(stripAdCues("1\nabc\n\n", &tiny) == null);
+}
