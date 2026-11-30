@@ -703,3 +703,28 @@ def test_wanted_and_models_layout():
     }
     bad = [k for k, ok in checks.items() if not ok]
     return ("fail", ", ".join(bad)) if bad else ("pass", "Wanted: title|pill|icons columns, Done group; Models: one card for every row")
+
+
+@test("Every dialog uses the theme dialog tokens and a theme backdrop", "Theming")
+def test_dialogs_use_theme_tokens():
+    # REGRESSION: dvui paints a modal backdrop with the window's text colour, so
+    # modals washed the page in near-white text_primary instead of dimming it.
+    # components.dialogOptions points that at theme.colors.overlay; every
+    # floating window must go through it (except the sidebar hover overlay).
+    import glob
+    theme_src = open("src/ui/theme.zig").read()
+    assert "pub fn dialogOptions(" in theme_src and "colors.overlay" in theme_src.split("pub fn dialogOptions(", 1)[1].split("\npub fn ", 1)[0], "dialogOptions must use the theme overlay for the backdrop"
+    missing = []
+    for path in glob.glob("src/ui/*.zig") + glob.glob("src/services/*.zig"):
+        if path.endswith("_test.zig") or path.endswith("shell.zig"):
+            continue
+        src = open(path).read()
+        for chunk in src.split("dvui.floatingWindow(@src(),")[1:]:
+            call = chunk[:1200]
+            if "components.dialogOptions(" not in call and "theme.dialogOptions(" not in call:
+                missing.append(path)
+            elif ".modal = true" in call.split("dialogOptions(", 1)[0] and "backdropAlpha()" not in call:
+                missing.append(path + " (backdrop)")
+    if missing:
+        return "fail", "floating windows without theme dialog tokens: " + ", ".join(sorted(set(missing)))
+    return "pass", "all dialogs share surface/border/xl radius/lg elevation and the theme backdrop"

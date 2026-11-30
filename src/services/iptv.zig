@@ -31,6 +31,7 @@ const state = @import("../core/state.zig");
 const theme = @import("../ui/theme.zig");
 const components = @import("../ui/components.zig");
 const media_card = @import("../ui/media_card.zig");
+const card_pure = @import("catalog_card_pure.zig"); // quiet-card decisions (hover actions, problem-only dots)
 const logs = @import("../core/logs.zig");
 const pure = @import("iptv_pure.zig");
 const playlist = @import("iptv_playlist_pure.zig");
@@ -944,7 +945,7 @@ pub fn renderContent(comptime preview: type) void {
     if (state.app.iptv.fetch_error) {
         _ = dvui.label(@src(), "Failed to fetch — check your connection", .{}, .{
             .color_text = .{ .color = theme.colors.danger },
-            .padding = .{ .x = 12, .y = 8, .w = 0, .h = 0 },
+            .padding = .{ .x = theme.spacing.xl, .y = theme.spacing.sm, .w = 0, .h = 0 },
         });
     }
 
@@ -1070,7 +1071,7 @@ fn renderToolbar() void {
                 .color_fill_hover = .{ .color = theme.colors.bg_hover },
                 .border = dvui.Rect.all(0),
                 .min_size_content = theme.iconSize(.sm),
-                .margin = .{ .x = 4, .y = 0, .w = 4, .h = 0 },
+                .margin = .{ .x = theme.spacing.xs, .y = 0, .w = theme.spacing.xs, .h = 0 },
                 .gravity_y = 0.5,
             })) {
                 @memset(&state.app.iptv.search_buf, 0);
@@ -1090,7 +1091,8 @@ fn renderToolbar() void {
     if (inert) return;
 
     if (state.app.iptv.is_loading.load(.acquire)) {
-        _ = dvui.label(@src(), "...", .{}, .{ .color_text = .{ .color = theme.colors.warning }, .gravity_y = 0.5, .margin = .{ .x = 0, .y = 0, .w = 6, .h = 0 } });
+        // Quiet progress hint — the toolbar carries no colour but the active filter.
+        _ = dvui.label(@src(), "...", .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .gravity_y = 0.5, .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 } });
     }
 
     // Quick-filter chips.
@@ -1213,11 +1215,12 @@ fn renderLogo(i: usize, ch: *const pure.IptvChannel) void {
     media_card.art(if (matches) slot.tex else null, .{ .loading = logo.len > 0 and !slot.failed, .placeholder = icons.tvg.lucide.tv });
 }
 
-/// Stream-health dot on the logo's top-right corner (green live / yellow slow /
-/// red dead). Probing is lazy: rendering a card kicks a bounded probe for its
-/// stream; nothing is drawn until a probe lands.
+/// Stream-health dot on the logo's top-right corner — problems only (yellow
+/// slow / red dead); a live stream is the norm and stays quiet. Probing is
+/// lazy: rendering a card kicks a bounded probe for its stream; nothing is
+/// drawn until a probe lands.
 fn renderHealthDot(i: usize, st: pure.Health) void {
-    if (st == .unknown) return;
+    if (!card_pure.showStatusDot(st)) return;
     var dot = dvui.box(@src(), .{}, .{
         .id_extra = i + 8000,
         .gravity_x = 1,
@@ -1264,8 +1267,9 @@ fn renderCard(comptime preview: type, i: usize, card_w: f32) void {
     const open_title = media_card.title(name, CARD_FOOTER.title_lines);
     if (open_cover or open_title) playRecord(snapshot);
 
-    // Meta: category · country · quality · HLS (whichever are present). Category
-    // + country come from the channels.json join; quality from the stream.
+    // Meta: category · country · quality (whichever are present) — ONE quiet
+    // line. Category + country come from the channels.json join; quality from
+    // the stream. (The transport — HLS — is plumbing, not something to read.)
     var meta_buf: [96]u8 = undefined;
     var mw = std.Io.Writer.fixed(&meta_buf);
     var wrote = false;
@@ -1287,10 +1291,6 @@ fn renderCard(comptime preview: type, i: usize, card_w: f32) void {
         sep(&mw, &wrote);
         mw.writeAll(ch.quality[0..@min(ch.quality_len, ch.quality.len)]) catch {};
     }
-    if (pure.isM3u8(url)) {
-        sep(&mw, &wrote);
-        mw.writeAll("HLS") catch {};
-    }
 
     // The star lives in the footer (not inside the cover button), so toggling
     // a favourite never triggers playback.
@@ -1300,19 +1300,36 @@ fn renderCard(comptime preview: type, i: usize, card_w: f32) void {
     // With a programme guide loaded, the row shows what is on air instead of
     // the static meta (same single line, so the card pitch never changes).
     const on_air: ?@import("epg.zig").Slot = if (@import("epg.zig").nowNextFor(ch, io.timestamp())) |info| info.now else null;
+    // Phones reserve room for BOTH 44pt actions (Record + star); media_card
+    // scales the desktop budget to touch size.
+    const meta_w = if (media_card.phone() and record_channel != null) card_w - 52 else card_w - 30;
     if (on_air) |slot| {
         var now_buf: [140]u8 = undefined;
         const now_text = std.fmt.bufPrint(&now_buf, "Now: {s}", .{slot.titleSlice()}) catch slot.titleSlice();
         var safe_now: [140]u8 = undefined;
-        media_card.rowText(safeUtf8Buf(now_text, &safe_now), card_w - 30, .accent);
-    } else media_card.rowText(if (wrote) safeUtf8Buf(meta_buf[0..mw.end], &safe_meta) else "", card_w - 30, .secondary);
+        media_card.rowText(safeUtf8Buf(now_text, &safe_now), meta_w, .secondary);
+    } else media_card.rowText(if (wrote) safeUtf8Buf(meta_buf[0..mw.end], &safe_meta) else "", meta_w, .secondary);
     media_card.spacer();
+    // Quiet at rest, lit on hover (or while one of these holds keyboard
+    // focus — tracked one frame behind in the card's dvui data). Both
+    // actions always render, so they stay tab stops; only their alpha
+    // changes. A starred channel keeps its star visible at rest.
+    const card_id = card.outer.data().id;
+    const lit = card.hovered() or (dvui.dataGet(null, card_id, "focus_within", bool) orelse false);
+    const focus_mark = dvui.lastFocusedIdInFrame();
     // Record (issue #240): opens the schedule panel above the grid.
     if (record_channel) |open_record| {
-        if (media_card.iconAction(@src(), icons.tvg.lucide.@"circle-dot", "Record", i, false)) open_record(ch);
+        const prev_alpha = dvui.alpha(card_pure.actionAlpha(lit, false));
+        const record_clicked = media_card.iconAction(@src(), icons.tvg.lucide.@"circle-dot", "Record", i, false);
+        dvui.alphaSet(prev_alpha);
+        if (record_clicked) open_record(ch);
     }
     const faved = isFav(url);
-    if (media_card.iconAction(@src(), icons.tvg.lucide.star, if (faved) "Remove favorite" else "Favorite", i, faved)) {
+    const star_prev_alpha = dvui.alpha(card_pure.actionAlpha(lit, faved));
+    const star_clicked = media_card.iconAction(@src(), icons.tvg.lucide.star, if (faved) "Remove favorite" else "Favorite", i, faved);
+    dvui.alphaSet(star_prev_alpha);
+    dvui.dataSet(null, card_id, "focus_within", dvui.lastFocusedIdInFrameSince(focus_mark) != null);
+    if (star_clicked) {
         _ = iptv_store.toggleFavorite(ch);
         fav_dirty = true;
         // Removing a favorite while viewing Favorites → drop it from the grid.
@@ -1408,7 +1425,7 @@ fn renderResults(comptime preview: type) void {
         }) catch "Live TV channels";
         _ = dvui.label(@src(), "{s}", .{heading}, .{
             .color_text = .{ .color = theme.colors.text_secondary },
-            .padding = .{ .x = 8, .y = 8, .w = 8, .h = 2 },
+            .padding = .{ .x = theme.spacing.sm, .y = theme.spacing.sm, .w = theme.spacing.sm, .h = theme.spacing.xs },
         });
     }
 
@@ -1417,7 +1434,8 @@ fn renderResults(comptime preview: type) void {
     const rect_w = scroll.data().rect.w;
     const avail_w: f32 = @max(240, (if (rect_w > 1) rect_w else 900) - 8);
     preview.beginGrid(scroll.si.viewport.y);
-    const grid = media_card.pure.columns(avail_w, CARD_TARGET_W, media_card.pure.MARGIN, 1, 12);
+    // Phones: two 16:9 channels per row (browse_layout_pure).
+    const grid = media_card.gridColumns(.wide, avail_w, CARD_TARGET_W, 1, 12);
     const cols: usize = grid.count;
     const card_w: f32 = @max(100, grid.card_w);
     if (grid_total == 0) {

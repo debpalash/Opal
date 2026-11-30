@@ -205,7 +205,7 @@ pub fn renderScriptsTab() void {
         _ = dvui.label(@src(), "{s}", .{status}, .{
             .color_text = @import("../color_compat.zig").wrap(switch (party.role) {
                 .none => theme.colors.text_tertiary,
-                .host => theme.colors.accent,
+                .host => theme.colors.success,
                 .client => theme.colors.text_secondary,
             }),
             .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.xs },
@@ -213,7 +213,7 @@ pub fn renderScriptsTab() void {
 
         var row_layout = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .expand = .horizontal,
-            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = 6 },
+            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.sm },
         });
 
         if (party.role == .none) {

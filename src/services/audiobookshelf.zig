@@ -1281,7 +1281,7 @@ fn renderBooks() void {
     const count = @min(state.app.abs.book_count, state.app.abs.books.len);
     const rect_w = scroll.data().rect.w;
     const avail_w: f32 = @max(240, (if (rect_w > 1) rect_w else 900) - 8);
-    const grid = media_card.pure.columns(avail_w, BOOK_CARD_TARGET_W, media_card.pure.MARGIN, 1, 24);
+    const grid = media_card.gridColumns(.square, avail_w, BOOK_CARD_TARGET_W, 1, 24);
     const cols = grid.count;
     const card_w = grid.card_w;
     const row_h = media_card.rowPitch(card_w, .square, BOOK_CARD_FOOTER);

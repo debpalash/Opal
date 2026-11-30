@@ -775,8 +775,11 @@ def test_youtube_card_footer():
         "bounded two-line title": "media_card.title(title, CARD_FOOTER.title_lines)" in card
             and "components.twoLineTitle(" in mc,
         "footer includes title metadata and action height": ".title_lines = 2, .meta_lines = 1, .action_row = true" in yt,
+        # Grid and card both resolve CARD_FOOTER through media_card.cardFooter
+        # (compact on phones), so the measured pitch still matches the card.
         "grid and cards share footer measurement": yt.count("CARD_FOOTER") >= 4
-            and "media_card.rowPitch(real_card_w, .wide, CARD_FOOTER)" in yt,
+            and yt.count("media_card.cardFooter(CARD_FOOTER)") >= 2
+            and "media_card.rowPitch(real_card_w, .wide, footer)" in yt,
         "themed play and queue remain available": 'iconAction(@src(), icons.tvg.lucide.play, "Play"' in card
             and 'menuItemLabel(@src(), "Add to queue"' in card and "action = .queue" in card,
         "source channel remains actionable": "action = .channel" in card,

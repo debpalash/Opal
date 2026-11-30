@@ -255,7 +255,9 @@ fn draw() !void {
         try std.testing.expect(layout.youtube_quality.x + layout.youtube_quality.w <= dvui.windowRectPixels().w + 1);
     }
     if (mode == .more) {
-        try std.testing.expect(layout.menu_count > 3);
+        // Wide bars keep transport controls inline, so More holds only the
+        // rest (aspect, output device, playlist); rows stack without overlap.
+        try std.testing.expect(layout.menu_count >= 3);
         for (layout.menu[1..layout.menu_count], layout.menu[0 .. layout.menu_count - 1]) |current, previous| {
             try std.testing.expect(current.y >= previous.y + previous.h - 1);
         }

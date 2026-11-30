@@ -146,13 +146,13 @@ pub fn renderPicker() void {
 
     var open_flag = true;
     const size = theme.fitWindowSize(.{ .w = 560, .h = 360 }, .{ .w = 300, .h = 260 });
-    var win = dvui.floatingWindow(@src(), .{ .modal = true, .open_flag = &open_flag }, .{
+    var win = dvui.floatingWindow(@src(), .{ .modal = true, .modal_alpha = components.backdropAlpha(), .open_flag = &open_flag }, components.dialogOptions(.{
         .min_size_content = size,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
         .corners = dvui.CornerRect.all(theme.radius.lg),
-    });
+    }));
     defer win.deinit();
-    if (!at_launch) win.dragAreaSet(dvui.windowHeader("Switch profile", "", &open_flag));
+    if (!at_launch) win.dragAreaSet(components.dialogHeader("Switch profile", &open_flag));
 
     var body = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .both,
@@ -523,7 +523,7 @@ pub fn renderSettingsTab() void {
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = 0 } });
     defer row.deinit();
     if (components.actionButton(@src(), "Create profile", .primary, 7703)) {
-        const color: pure.Color = @enumFromInt(@as(u3, @intCast(profiles.count() % COLOR_LABELS.len)));
+        const color: pure.Color = @fromBackingInt(@intCast(@as(u3, @intCast(profiles.count() % COLOR_LABELS.len))));
         if (profiles.create(.ui, zText(&new_name), color, new_kid, zText(&new_pin))) |_| {
             @memset(&new_name, 0);
             @memset(&new_pin, 0);

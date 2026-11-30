@@ -27,6 +27,8 @@ const tvmaze = @import("drama_tvmaze_pure.zig");
 const theme = @import("../ui/theme.zig");
 const components = @import("../ui/components.zig");
 const media_card = @import("../ui/media_card.zig");
+var detail_tint_cache: ?@import("../core/artwork_tint_pure.zig").Rgb = null;
+var detail_tint_for: ?usize = null;
 const icons = @import("icons");
 const poster = @import("../core/poster.zig");
 const logs = @import("../core/logs.zig");
@@ -810,7 +812,28 @@ pub fn renderContent() void {
         if (!state.app.drama.loaded_once or (stale and !isSearchResults())) loadCatalog();
     }
 
-    var page = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
+    // Detail view: the title's artwork tint glows down the page root
+    // (components.ambientFill). Requesting the texture drives the decode.
+    const sel = state.app.drama.selected_idx;
+    const detail_open = sel != null and sel.? < state.app.drama.result_count;
+    // Tint is sampled from the poster's decoded pixels (before the upload
+    // frees them) and cached per selected title.
+    if (detail_open) {
+        const it = &state.app.drama.results[sel.?];
+        if (detail_tint_for != sel.?) {
+            detail_tint_for = sel.?;
+            detail_tint_cache = null;
+        }
+        if (detail_tint_cache == null) if (it.poster_pixels) |px| {
+            if (px.len == @as(usize, it.poster_w) * it.poster_h * 4) detail_tint_cache = @import("../core/artwork_tint_pure.zig").ambientTint(px, it.poster_w, it.poster_h);
+        };
+    }
+    const detail_tint = if (detail_open) detail_tint_cache else null;
+    var page = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .expand = .both,
+        .background = detail_open,
+        .color_fill = if (detail_open) components.ambientFill(detail_tint) else null,
+    });
     defer page.deinit();
 
     if (state.app.drama.selected_idx) |sidx| {
@@ -961,57 +984,103 @@ fn ensurePoster(item: *state.DramaResult) void {
     }
 }
 
+/// Artwork URL for a drama row (TVmaze absolute or TMDB path) — the detail
+/// hero's image + ambient tint source.
 fn renderDetail(idx: usize) void {
     if (idx >= state.app.drama.result_count) {
         state.app.drama.selected_idx = null;
         return;
     }
     const item = &state.app.drama.results[idx];
+    const gutter = theme.spacing.xl;
 
     var col = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .both,
-        .padding = .{ .x = theme.spacing.md, .y = theme.spacing.sm, .w = theme.spacing.md, .h = theme.spacing.md },
+        .padding = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = theme.spacing.md },
     });
     defer col.deinit();
 
     // Back.
-    if (components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Back", false)) {
-        state.app.drama.selected_idx = null;
-        return;
+    {
+        var nav = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = theme.spacing.md, .y = 0, .w = gutter, .h = 0 } });
+        defer nav.deinit();
+        if (components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Back", false)) {
+            state.app.drama.selected_idx = null;
+            return;
+        }
     }
 
     var title_buf: [160]u8 = undefined;
     const title = safeUtf8Buf(item.name[0..item.name_len], &title_buf);
-    components.sectionHeader(title);
+    const page_w = dvui.parentGet().data().contentRect().w;
+    const compact = page_w > 1 and page_w < 640;
+    const poster_size: dvui.Size = if (compact) .{ .w = 88, .h = 132 } else .{ .w = 132, .h = 198 };
 
+    // ── Hero: poster + title / meta / synopsis + the one primary action ──
     {
-        var meta = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = theme.spacing.sm } });
-        defer meta.deinit();
-        const o: drama_pure.Origin = @enumFromInt(@min(item.origin, 5));
-        _ = dvui.label(@src(), "{s}", .{drama_pure.originLabel(o)}, .{ .color_text = .{ .color = theme.colors.accent } });
-        if (item.year_len > 0) _ = dvui.label(@src(), "  ·  {s}", .{item.year[0..item.year_len]}, .{ .color_text = .{ .color = theme.colors.text_tertiary } });
-        if (item.vote > 0) {
-            var vb: [16]u8 = undefined;
-            _ = dvui.label(@src(), "  ·  {s} / 10", .{std.fmt.bufPrint(&vb, "{d:.1}", .{item.vote}) catch ""}, .{ .color_text = .{ .color = theme.colors.text_tertiary } });
-        }
-    }
-
-    // Play button → universal resolver.
-    {
-        const loading = state.app.drama.stream_loading.load(.acquire);
-        if (components.iconActionButton(@src(), if (loading) icons.tvg.lucide.@"loader-circle" else icons.tvg.lucide.play, if (loading) "Finding stream…" else "Play", .primary, 0)) {
-            if (!loading) playSelected();
-        }
-    }
-
-    // Overview.
-    if (item.overview_len > 0) {
-        var ov_buf: [512]u8 = undefined;
-        _ = dvui.labelNoFmt(@src(), safeUtf8Buf(item.overview[0..item.overview_len], &ov_buf), .{}, .{
-            .color_text = .{ .color = theme.colors.text_secondary },
+        var head = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .expand = .horizontal,
-            .margin = .{ .x = 0, .y = 0, .w = 0, .h = theme.spacing.md },
+            .padding = .{ .x = gutter, .y = theme.spacing.sm, .w = gutter, .h = theme.spacing.lg },
         });
+        defer head.deinit();
+        {
+            var pbox = dvui.box(@src(), .{}, .{
+                .background = true,
+                .color_fill = .{ .color = theme.colors.bg_elevated },
+                .corners = dvui.CornerRect.all(theme.radius.lg),
+                .box_shadow = theme.elevation.md(),
+                .min_size_content = poster_size,
+                .max_size_content = .{ .w = poster_size.w, .h = poster_size.h },
+            });
+            defer pbox.deinit();
+            _ = poster.uploadIfReady(&item.poster_pixels, item.poster_w, item.poster_h, &item.poster_tex);
+            if (item.poster_tex) |tex| {
+                _ = dvui.image(@src(), .{ .source = .{ .texture = tex } }, .{ .expand = .both, .corners = dvui.CornerRect.all(theme.radius.lg) });
+            } else if (item.poster_pixels != null) {
+                components.coverSkeleton(@src(), 0, theme.radius.lg);
+            } else {
+                media_card.placeholderTinted(icons.tvg.lucide.clapperboard, detail_tint_cache, theme.radius.lg);
+            }
+        }
+
+        var info = dvui.box(@src(), .{ .dir = .vertical }, .{
+            .expand = .horizontal,
+            .padding = .{ .x = theme.spacing.xl, .y = theme.spacing.xs, .w = 0, .h = 0 },
+        });
+        defer info.deinit();
+        components.heroTitle(@src(), title, compact);
+        {
+            const o: drama_pure.Origin = @enumFromInt(@min(item.origin, 5));
+            var vb: [16]u8 = undefined;
+            const vote = if (item.vote > 0) (std.fmt.bufPrint(&vb, "{d:.1}", .{item.vote}) catch "") else "";
+            components.metaLine(@src(), &.{ drama_pure.originLabel(o), item.year[0..item.year_len], vote });
+        }
+
+        // Overview — three relaxed lines; the episode list carries the rest.
+        if (item.overview_len > 0) {
+            var ov_buf: [512]u8 = undefined;
+            const ov_font = dvui.themeGet().font_body.withLineHeight(theme.line_height.relaxed);
+            var overview = dvui.textLayout(@src(), .{}, .{
+                .background = false,
+                .expand = .horizontal,
+                .font = ov_font,
+                .color_text = .{ .color = theme.colors.text_secondary },
+                .padding = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = 0 },
+                .max_size_content = .{ .w = 640, .h = ov_font.lineHeight() * 3 },
+            });
+            overview.addText(safeUtf8Buf(item.overview[0..item.overview_len], &ov_buf), .{});
+            overview.deinit();
+        }
+
+        // Play button → universal resolver.
+        {
+            var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .padding = .{ .x = 0, .y = theme.spacing.md, .w = 0, .h = 0 } });
+            defer actions.deinit();
+            const loading = state.app.drama.stream_loading.load(.acquire);
+            if (components.heroButton(@src(), if (loading) icons.tvg.lucide.@"loader-circle" else icons.tvg.lucide.play, if (loading) "Finding stream…" else "Play", .primary, 0)) {
+                if (!loading) playSelected();
+            }
+        }
     }
 
     renderEpisodes(item.id[0..item.id_len]);
@@ -1023,6 +1092,12 @@ fn renderEpisodes(show_id: []const u8) void {
     if (!rowsAreTvmaze()) return;
     requestEpisodes(show_id);
     const st = episodeStatus(show_id);
+
+    var section = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .expand = .both,
+        .padding = .{ .x = theme.spacing.xl, .y = theme.spacing.sm, .w = theme.spacing.xl, .h = 0 },
+    });
+    defer section.deinit();
 
     var hb: [48]u8 = undefined;
     const heading = if (std.mem.eql(u8, st.state, "ready"))
@@ -1046,7 +1121,8 @@ fn renderEpisodes(show_id: []const u8) void {
         return;
     }
 
-    var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = true, .color_fill = .{ .color = theme.colors.bg_surface } });
+    // Quiet typographic rows on the page surface — no boxed panel.
+    var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
     defer scroll.deinit();
     var i: usize = 0;
     while (i < st.count) : (i += 1) {
@@ -1054,13 +1130,13 @@ fn renderEpisodes(show_id: []const u8) void {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .id_extra = i + 70000,
             .expand = .horizontal,
-            .padding = .{ .x = theme.spacing.sm, .y = 2, .w = theme.spacing.sm, .h = 2 },
+            .padding = .{ .x = 0, .y = theme.spacing.xs, .w = theme.spacing.sm, .h = theme.spacing.xs },
         });
         defer row.deinit();
         var lb: [24]u8 = undefined;
-        _ = dvui.label(@src(), "{s}", .{tvmaze.episodeLabel(ep, &lb)}, .{ .id_extra = i + 70000, .color_text = .{ .color = theme.colors.accent }, .min_size_content = .{ .w = 70, .h = 0 } });
+        _ = dvui.label(@src(), "{s}", .{tvmaze.episodeLabel(ep, &lb)}, .{ .id_extra = i + 70000, .color_text = .{ .color = theme.colors.text_tertiary }, .min_size_content = .{ .w = 70, .h = 0 }, .gravity_y = 0.5 });
         var nb: [100]u8 = undefined;
-        _ = dvui.labelNoFmt(@src(), safeUtf8Buf(ep.name[0..ep.name_len], &nb), .{}, .{ .id_extra = i + 70000, .expand = .horizontal, .color_text = .{ .color = theme.colors.text_primary } });
-        if (ep.airdate_len > 0) _ = dvui.label(@src(), "{s}", .{ep.airdate[0..ep.airdate_len]}, .{ .id_extra = i + 70000, .color_text = .{ .color = theme.colors.text_tertiary } });
+        _ = dvui.labelNoFmt(@src(), safeUtf8Buf(ep.name[0..ep.name_len], &nb), .{}, .{ .id_extra = i + 70000, .expand = .horizontal, .color_text = .{ .color = theme.colors.text_primary }, .gravity_y = 0.5 });
+        if (ep.airdate_len > 0) _ = dvui.label(@src(), "{s}", .{ep.airdate[0..ep.airdate_len]}, .{ .id_extra = i + 70000, .color_text = .{ .color = theme.colors.text_tertiary }, .font = dvui.themeGet().font_body.withSize(theme.font_size.small), .gravity_y = 0.5 });
     }
 }

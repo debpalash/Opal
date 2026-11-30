@@ -139,7 +139,7 @@ const CONTINUE_FOOTER: media_card.Footer = .{ .title_lines = 1, .meta_lines = 1 
 
 /// Responsive columns for the user-cyclable card width (shared card margins).
 fn gridColumns(avail_w: f32) media_card.pure.Columns {
-    return media_card.pure.columns(avail_w, card_w_pref, media_card.pure.MARGIN, 1, 64);
+    return media_card.gridColumns(.poster, avail_w, card_w_pref, 1, 64);
 }
 
 // ── Mode dispatch (Trending | Seasonal | Calendar | Search | My List) ──
@@ -1570,6 +1570,7 @@ fn anilistEnrichThread(my_gen: u32) void {
 }
 
 const catalog = @import("anime_catalog_pure.zig");
+const episode_card = @import("anime_episode_card_pure.zig");
 var episode_request: LatestRequest = .{};
 var episode_scroll_info: dvui.ScrollInfo = .{};
 var episode_thumbnails: [catalog.capacity][1024]u8 = undefined;
@@ -2896,8 +2897,23 @@ pub fn renderContent() void {
         dispatchModeFetch();
     }
 
+    // Detail view: the selected title's artwork tint glows down the page
+    // (components.ambientFill). Requesting the texture drives the decode.
+    const detail_open = !state.app.anime.sched_view and state.app.anime.selected_idx != null and state.app.anime.selected_idx.? < state.app.anime.result_count;
+    var detail_tint: ?@import("../core/artwork_tint_pure.zig").Rgb = null;
+    if (detail_open) {
+        const it = &state.app.anime.results[state.app.anime.selected_idx.?];
+        const url = it.poster_url[0..it.poster_url_len];
+        _ = anime_images.get(url);
+        detail_tint = anime_images.tint(url);
+    }
+
     // Full-page root so loading/empty branches fill width/height.
-    var page = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
+    var page = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .expand = .both,
+        .background = detail_open,
+        .color_fill = if (detail_open) components.ambientFill(detail_tint) else null,
+    });
     defer page.deinit();
 
     // Mode toolbar + per-mode sub-toolbar + count/card-size controls. Hidden
@@ -2925,10 +2941,11 @@ pub fn renderContent() void {
         if (sel_idx < state.app.anime.result_count) {
             retryScraperEpisodesWhenDue(sel_idx);
             const r = state.app.anime.results[sel_idx];
+            const gutter = theme.spacing.xl;
             {
                 var navigation = dvui.box(@src(), .{ .dir = .horizontal }, .{
                     .expand = .horizontal,
-                    .padding = dvui.Rect.all(4),
+                    .padding = .{ .x = theme.spacing.md, .y = theme.spacing.sm, .w = gutter, .h = 0 },
                 });
                 defer navigation.deinit();
                 if (components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Back to anime", false)) {
@@ -2941,35 +2958,34 @@ pub fn renderContent() void {
                     state.app.anime.episode_count = 0;
                     return;
                 }
-                _ = dvui.label(@src(), "Anime", .{}, .{ .color_text = .{ .color = theme.colors.text_secondary }, .gravity_y = 0.5 });
+                _ = dvui.label(@src(), "Anime", .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .gravity_y = 0.5 });
             }
 
-            // ── Rich detail header: poster (left) + title / meta / synopsis
-            //    (right) — mirrors renderTvDetail's header. Poster reuses the
-            //    grid's lazy poster on results[sel_idx] (same fields → no second
-            //    fetch for the same URL). ──
+            // ── Hero: poster + title / meta / synopsis + one primary action.
+            //    No header bar — the ambient page glow is the surface. Poster
+            //    reuses the grid's lazy poster on results[sel_idx] (same fields
+            //    → no second fetch for the same URL). ──
+            const page_w = dvui.parentGet().data().contentRect().w;
+            const compact = page_w > 1 and page_w < 640;
+            const poster_size: dvui.Size = if (compact) .{ .w = 88, .h = 132 } else .{ .w = 132, .h = 198 };
             {
                 const item = &state.app.anime.results[sel_idx];
                 var head = dvui.box(@src(), .{ .dir = .horizontal }, .{
                     .id_extra = 70,
                     .expand = .horizontal,
-                    .padding = .{ .x = 12, .y = 10, .w = 12, .h = 10 },
-                    .background = true,
-                    .color_fill = .{ .color = theme.colors.bg_deep },
-                    .color_border = .{ .color = theme.colors.border_subtle },
-                    .border = dvui.Rect.all(0),
+                    .padding = .{ .x = gutter, .y = theme.spacing.sm, .w = gutter, .h = theme.spacing.lg },
                 });
                 defer head.deinit();
 
-                // Compact poster; reuse the browse card texture.
                 {
                     var pbox = dvui.box(@src(), .{ .dir = .vertical }, .{
                         .id_extra = 71,
                         .background = true,
                         .color_fill = .{ .color = theme.colors.bg_elevated },
-                        .corners = dvui.CornerRect.all(6),
-                        .min_size_content = .{ .w = 72, .h = 108 },
-                        .max_size_content = .{ .w = 72, .h = 108 },
+                        .corners = dvui.CornerRect.all(theme.radius.lg),
+                        .box_shadow = theme.elevation.md(),
+                        .min_size_content = poster_size,
+                        .max_size_content = .{ .w = poster_size.w, .h = poster_size.h },
                     });
                     defer pbox.deinit();
 
@@ -2979,139 +2995,88 @@ pub fn renderContent() void {
                         _ = dvui.image(@src(), .{ .source = .{ .texture = tex } }, .{
                             .id_extra = 72,
                             .expand = .both,
-                            .corners = dvui.CornerRect.all(6),
+                            .corners = dvui.CornerRect.all(theme.radius.lg),
                         });
+                    } else if (!anime_images.failed(url) and url.len > 0) {
+                        components.coverSkeleton(@src(), 73, theme.radius.lg);
                     } else {
-                        if (!anime_images.failed(url) and url.len > 0)
-                            components.coverSkeleton(@src(), 73, 6)
-                        else
-                            dvui.icon(@src(), "det-poster-ph", icons.tvg.lucide.film, .{}, .{
-                                .id_extra = 73,
-                                .gravity_x = 0.5,
-                                .gravity_y = 0.5,
-                                .color_text = .{ .color = theme.colors.text_secondary },
-                                .expand = .both,
-                            });
+                        media_card.placeholderTinted(icons.tvg.lucide.film, detail_tint, theme.radius.lg);
                     }
                 }
 
-                // Info column: title · meta row · synopsis.
                 {
                     var info = dvui.box(@src(), .{ .dir = .vertical }, .{
                         .id_extra = 74,
                         .expand = .horizontal,
-                        .padding = .{ .x = 12, .y = 0, .w = 0, .h = 0 },
+                        .padding = .{ .x = theme.spacing.xl, .y = theme.spacing.xs, .w = 0, .h = 0 },
                     });
                     defer info.deinit();
 
-                    // Title (heading font, wraps).
                     var tn_buf: [160]u8 = undefined;
-                    _ = dvui.label(@src(), "{s}", .{safeUtf8Buf(r.name[0..r.name_len], &tn_buf)}, .{
-                        .id_extra = 75,
-                        .expand = .horizontal,
-                        .color_text = .{ .color = theme.colors.text_primary },
-                        .font = dvui.themeGet().font_heading,
-                    });
+                    components.heroTitle(@src(), safeUtf8Buf(r.name[0..r.name_len], &tn_buf), compact);
 
-                    // Meta row: "TV · 2024 · 24 eps" + score% + Airing chip.
+                    // "TV · 2024 · 24 eps · 8.1 · Airing" — one quiet line.
                     {
-                        var mrow = dvui.box(@src(), .{ .dir = .horizontal }, .{
-                            .id_extra = 76,
-                            .expand = .horizontal,
-                            .padding = .{ .x = 0, .y = 4, .w = 0, .h = 2 },
-                        });
-                        defer mrow.deinit();
-
-                        // Compose the "type · year · N eps" line, skipping empties.
-                        var meta_buf: [64]u8 = undefined;
-                        var ml: usize = 0;
-                        const sep: []const u8 = " · ";
-                        if (r.atype_len > 0) {
-                            if (std.fmt.bufPrint(meta_buf[ml..], "{s}", .{r.atype[0..@min(r.atype_len, r.atype.len)]})) |wr| ml += wr.len else |_| {}
-                        }
-                        if (r.year > 0) {
-                            if (std.fmt.bufPrint(meta_buf[ml..], "{s}{d}", .{ if (ml > 0) sep else "", r.year })) |wr| ml += wr.len else |_| {}
-                        }
-                        if (r.episodes > 0) {
-                            if (std.fmt.bufPrint(meta_buf[ml..], "{s}{d} eps", .{ if (ml > 0) sep else "", r.episodes })) |wr| ml += wr.len else |_| {}
-                        }
-                        if (ml > 0) {
-                            _ = dvui.label(@src(), "{s}", .{meta_buf[0..ml]}, .{
-                                .id_extra = 77,
-                                .color_text = .{ .color = theme.colors.text_secondary },
-                                .gravity_y = 0.5,
-                            });
-                        }
-
-                        // Score %.
-                        if (r.score > 0) {
-                            const pct = @as(u8, @intFromFloat(std.math.clamp(r.score * 10.0, 0.0, 100.0)));
-                            const sc = if (pct >= 70) theme.colors.success else if (pct >= 50) theme.colors.warning else theme.colors.danger;
-                            var pb: [8]u8 = undefined;
-                            if (std.fmt.bufPrint(&pb, "{d}%", .{pct})) |ps| {
-                                _ = dvui.label(@src(), "{s}", .{ps}, .{
-                                    .id_extra = 78,
-                                    .color_text = .{ .color = sc },
-                                    .gravity_y = 0.5,
-                                    .padding = .{ .x = 10, .y = 0, .w = 0, .h = 0 },
-                                });
-                            } else |_| {}
-                        }
-
-                        // "Airing" chip for currently-broadcasting shows.
-                        if (r.airing) {
-                            _ = dvui.label(@src(), "Airing", .{}, .{
-                                .id_extra = 79,
-                                .background = true,
-                                .color_fill = .{ .color = theme.colors.accent },
-                                .color_text = .{ .color = theme.colors.text_on_accent },
-                                .corners = theme.dims.rad_sm,
-                                .padding = .{ .x = 6, .y = 1, .w = 6, .h = 1 },
-                                .margin = .{ .x = 10, .y = 0, .w = 0, .h = 0 },
-                                .gravity_y = 0.5,
-                            });
-                        }
+                        var year_buf: [8]u8 = undefined;
+                        var eps_buf: [24]u8 = undefined;
+                        var score_buf: [16]u8 = undefined;
+                        const year = if (r.year > 0) (std.fmt.bufPrint(&year_buf, "{d}", .{r.year}) catch "") else "";
+                        const eps = if (r.episodes > 0) (std.fmt.bufPrint(&eps_buf, "{d} eps", .{r.episodes}) catch "") else "";
+                        const score = if (r.score > 0) (std.fmt.bufPrint(&score_buf, "{d:.1}", .{r.score}) catch "") else "";
+                        components.metaLine(@src(), &.{ r.atype[0..@min(r.atype_len, r.atype.len)], year, eps, score, if (r.airing) "Airing" else "" });
                     }
 
-                    // Two quiet lines keep the episode browser above the fold.
+                    // Three relaxed lines keep the episode browser above the fold.
                     if (r.overview_len > 0) {
                         var ov_buf: [512]u8 = undefined;
+                        const ov_font = dvui.themeGet().font_body.withLineHeight(theme.line_height.relaxed);
                         var overview = dvui.textLayout(@src(), .{}, .{
                             .background = false,
                             .id_extra = 80,
                             .expand = .horizontal,
+                            .font = ov_font,
                             .color_text = .{ .color = theme.colors.text_secondary },
-                            .padding = .{ .x = 0, .y = 4, .w = 0, .h = 0 },
-                            .max_size_content = .{ .w = std.math.floatMax(f32), .h = dvui.themeGet().font_body.lineHeight() * 2 },
+                            .padding = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = 0 },
+                            .max_size_content = .{ .w = 640, .h = ov_font.lineHeight() * 3 },
                         });
                         overview.addText(safeUtf8Buf(r.overview[0..@min(r.overview_len, r.overview.len)], &ov_buf), .{});
                         overview.deinit();
                     }
-                }
-            }
 
-            if (state.app.anime.episode_count > 0) {
-                var toolbar = dvui.box(@src(), .{ .dir = .horizontal }, .{
-                    .expand = .horizontal,
-                    .padding = .{ .x = 12, .y = 8, .w = 12, .h = 10 },
-                });
-                defer toolbar.deinit();
-                var resume_buf: [48]u8 = undefined;
-                const resume_label = std.fmt.bufPrint(&resume_buf, "Play E{d}", .{nextUnwatchedEp()}) catch "Play";
-                if (components.actionButton(@src(), resume_label, .primary, 61)) {
-                    var eb: [8]u8 = undefined;
-                    playEpisode(std.fmt.bufPrint(&eb, "{d}", .{nextUnwatchedEp()}) catch "1");
-                }
-                _ = dvui.label(@src(), "{d} episodes · {d} watched", .{ state.app.anime.episode_count, watchedCount() }, .{
-                    .color_text = .{ .color = theme.colors.text_secondary },
-                    .gravity_y = 0.5,
-                    .expand = .horizontal,
-                    .padding = .{ .x = 12, .y = 0, .w = 0, .h = 0 },
-                });
-                if (state.app.anime.episodes_loading.load(.acquire)) {
-                    _ = dvui.label(@src(), "Loading details…", .{}, .{ .color_text = .{ .color = theme.colors.text_secondary }, .gravity_y = 0.5 });
-                } else if (episode_failed.load(.acquire)) {
-                    if (components.iconButton(@src(), icons.tvg.lucide.@"refresh-cw", "Retry episode details", false)) loadEpisodes(sel_idx);
+                    if (state.app.anime.episode_count > 0) {
+                        var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                            .expand = .horizontal,
+                            .padding = .{ .x = 0, .y = theme.spacing.md, .w = 0, .h = 0 },
+                        });
+                        defer actions.deinit();
+                        const next_ep = nextUnwatchedEp();
+                        const watched_n = watchedCount();
+                        var resume_buf: [48]u8 = undefined;
+                        const resume_label = (if (watched_n > 0)
+                            std.fmt.bufPrint(&resume_buf, "Continue E{d}", .{next_ep})
+                        else
+                            std.fmt.bufPrint(&resume_buf, "Play E{d}", .{next_ep})) catch "Play";
+                        if (components.heroButton(@src(), icons.tvg.lucide.play, resume_label, .primary, 61)) {
+                            var eb: [8]u8 = undefined;
+                            playEpisode(std.fmt.bufPrint(&eb, "{d}", .{next_ep}) catch "1");
+                        }
+                        const details_loading = state.app.anime.episodes_loading.load(.acquire);
+                        if (!details_loading and episode_failed.load(.acquire)) {
+                            if (components.heroButton(@src(), icons.tvg.lucide.@"refresh-cw", "Retry details", .secondary, 62)) loadEpisodes(sel_idx);
+                        }
+                        _ = dvui.label(@src(), "{d} episodes · {d} watched", .{ state.app.anime.episode_count, watched_n }, .{
+                            .color_text = .{ .color = theme.colors.text_secondary },
+                            .gravity_y = 0.5,
+                            .padding = .{ .x = theme.spacing.sm, .y = 0, .w = 0, .h = 0 },
+                        });
+                        if (details_loading) {
+                            _ = dvui.label(@src(), "Loading details…", .{}, .{
+                                .color_text = .{ .color = theme.colors.text_tertiary },
+                                .gravity_y = 0.5,
+                                .padding = .{ .x = theme.spacing.sm, .y = 0, .w = 0, .h = 0 },
+                            });
+                        }
+                    }
                 }
             }
 
@@ -3122,34 +3087,34 @@ pub fn renderContent() void {
 
             // Episode cards
             if (state.app.anime.episode_count > 0) {
-                renderEpisodeGrid(sel_idx);
-            } else if (state.app.anime.episodes_loading.load(.acquire)) {
-                _ = dvui.label(@src(), "Loading episode details…", .{}, .{ .color_text = .{ .color = theme.colors.accent } });
+                {
+                    var heading = dvui.box(@src(), .{ .dir = .vertical }, .{
+                        .expand = .horizontal,
+                        .padding = .{ .x = gutter, .y = theme.spacing.sm, .w = gutter, .h = 0 },
+                    });
+                    defer heading.deinit();
+                    components.sectionHeader("Episodes");
+                }
+                renderEpisodeGrid(sel_idx, detail_tint);
+                return;
+            }
+            var status = dvui.box(@src(), .{ .dir = .vertical }, .{
+                .expand = .horizontal,
+                .padding = .{ .x = gutter, .y = theme.spacing.sm, .w = gutter, .h = 0 },
+            });
+            defer status.deinit();
+            if (state.app.anime.episodes_loading.load(.acquire)) {
+                _ = dvui.label(@src(), "Loading episode details…", .{}, .{ .color_text = .{ .color = theme.colors.text_secondary } });
             } else if (episode_failed.load(.acquire)) {
                 _ = dvui.label(@src(), "Episode catalog unavailable", .{}, .{ .color_text = .{ .color = theme.colors.text_secondary } });
                 if (components.actionButton(@src(), "Retry", .secondary, 706)) loadEpisodes(sel_idx);
             } else if (results_are_scraper and state.app.anime.is_loading.load(.acquire)) {
-                _ = dvui.label(@src(), "Loading episodes…", .{}, .{
-                    .color_text = .{ .color = theme.colors.accent },
-                    .padding = .{ .x = 12, .y = 8, .w = 0, .h = 0 },
-                });
+                _ = dvui.label(@src(), "Loading episodes…", .{}, .{ .color_text = .{ .color = theme.colors.text_secondary } });
             } else if (results_are_scraper and scraper_episode_failed.load(.acquire)) {
-                _ = dvui.label(@src(), "Episode source unavailable. Retrying automatically…", .{}, .{
-                    .color_text = .{ .color = theme.colors.accent },
-                    .padding = .{ .x = 12, .y = 8, .w = 0, .h = 0 },
-                });
-                if (dvui.button(@src(), "Retry now", .{}, .{
-                    .color_fill = .{ .color = theme.colors.bg_elevated },
-                    .color_text = .{ .color = theme.colors.text_primary },
-                    .corners = theme.dims.rad_sm,
-                    .padding = .{ .x = 10, .y = 5, .w = 10, .h = 5 },
-                    .margin = .{ .x = 12, .y = 2, .w = 0, .h = 0 },
-                })) startEpisodesScraper(sel_idx, true);
+                _ = dvui.label(@src(), "Episode source unavailable. Retrying automatically…", .{}, .{ .color_text = .{ .color = theme.colors.text_secondary } });
+                if (components.actionButton(@src(), "Retry now", .secondary, 707)) startEpisodesScraper(sel_idx, true);
             } else {
-                _ = dvui.label(@src(), "No episodes available", .{}, .{
-                    .color_text = .{ .color = theme.colors.text_secondary },
-                    .padding = .{ .x = 12, .y = 8, .w = 0, .h = 0 },
-                });
+                _ = dvui.label(@src(), "No episodes available", .{}, .{ .color_text = .{ .color = theme.colors.text_secondary } });
             }
             return;
         }
@@ -3164,22 +3129,28 @@ pub fn renderContent() void {
     }
 }
 
-// Dense, virtualized episode tiles. Missing provider titles keep the same
-// compact footprint; play and watched are separate keyboard-focusable actions.
-fn renderEpisodeGrid(sel_idx: usize) void {
+/// Episode card footer: two-line title + one action row carrying the meta
+/// line and the hover-revealed watched toggle.
+const EP_FOOTER: media_card.Footer = .{ .title_lines = 2, .meta_lines = 0, .action_row = true };
+/// Per-side card margin — neighbours sit spacing.md apart.
+const EP_MARGIN: f32 = theme.spacing.md / 2;
+
+// Virtualized 16:9 episode cards on the shared media card: artwork first, one
+// title, one meta line. Play is the card itself (focusable cover + title);
+// the watched toggle appears on hover / keyboard focus and in the context menu.
+fn renderEpisodeGrid(sel_idx: usize, tint: ?@import("../core/artwork_tint_pure.zig").Rgb) void {
     const a = &state.app.anime;
-    const font = dvui.themeGet().font_body;
     var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &episode_scroll_info, .horizontal = .none, .vertical_bar = .auto_overlay }, .{
         .expand = .both,
-        .padding = .{ .x = 12, .y = 0, .w = 12, .h = 8 },
+        .padding = .{ .x = theme.spacing.xl - EP_MARGIN, .y = 0, .w = theme.spacing.xl - EP_MARGIN, .h = theme.spacing.lg },
         .border = dvui.Rect.all(0),
         .background = false,
     });
     defer scroll.deinit();
-    const layout = catalog.episodeGrid(@max(1, scroll.data().contentRect().w - 8), a.episode_count);
-    const thumb_height = @max(1, layout.width - 20) * 9 / 16;
-    const height = thumb_height + font.lineHeight() * 3 + 42;
-    const pitch = height + 8;
+    const avail = @max(1, scroll.data().contentRect().w - 8);
+    const layout = catalog.episodeGrid(avail, a.episode_count);
+    const card_w = episode_card.cardWidth(avail, layout.columns, EP_MARGIN);
+    const pitch = media_card.pure.rowPitch(media_card.coverHeight(card_w, .wide), media_card.footerHeight(EP_FOOTER), EP_MARGIN);
     const visible = @import("tmdb_pure.zig").visibleRows(layout.rows, pitch, episode_scroll_info.viewport.y, episode_scroll_info.viewport.h, 2);
     const next = nextUnwatchedEp();
     if (visible.first > 0) {
@@ -3191,127 +3162,117 @@ fn renderEpisodeGrid(sel_idx: usize) void {
             .id_extra = row_idx,
             .expand = .horizontal,
             .padding = dvui.Rect.all(0),
-            .margin = .{ .x = 0, .y = 0, .w = 0, .h = 8 },
         });
         defer row.deinit();
         const first = row_idx * layout.columns;
-        for (first..@min(first + layout.columns, a.episode_count)) |ep_i| {
-            const ep_str = a.episode_list[ep_i][0..a.episode_list_lens[ep_i]];
-            const ep_num = ep_i + 1;
-            const watched = a.episode_watched[ep_i];
-            const is_next = ep_num == next;
-            const requested = playbackEpisode() == ep_num;
-            const busy = requested and a.stream_loading.load(.acquire);
-            const failed = requested and playback_failed.load(.acquire);
-            var card = dvui.box(@src(), .{ .dir = .vertical }, .{
-                .id_extra = ep_i,
-                .background = true,
-                .color_fill = .{ .color = if (busy) theme.colors.accent_dim else if (is_next) theme.colors.bg_elevated else theme.colors.bg_surface },
-                .border = dvui.Rect.all(0),
-                .corners = dvui.CornerRect.all(8),
-                .padding = dvui.Rect.all(10),
-                .margin = .{ .x = 0, .y = 0, .w = if (ep_i + 1 < first + layout.columns) 8 else 0, .h = 0 },
-                .min_size_content = .{ .w = @max(1, layout.width - 20), .h = height - 20 },
-                .max_size_content = .{ .w = @max(1, layout.width - 20), .h = height - 20 },
-            });
-            defer card.deinit();
-            {
-                var preview = dvui.box(@src(), .{}, .{
-                    .min_size_content = .{ .w = @max(1, layout.width - 20), .h = thumb_height },
-                    .max_size_content = .{ .w = @max(1, layout.width - 20), .h = thumb_height },
-                    .background = true,
-                    .color_fill = .{ .color = theme.colors.bg_deep },
-                    .corners = dvui.CornerRect.all(6),
-                    .padding = dvui.Rect.all(0),
-                    .margin = .{ .h = 6 },
-                });
-                defer preview.deinit();
-                const url = episode_thumbnails[ep_i][0..episode_thumbnail_lens[ep_i]];
-                const tex = if (preview.data().visible()) @import("../ui/anime_images.zig").get(url) else null;
-                if (tex) |image| {
-                    _ = dvui.image(@src(), .{ .source = .{ .texture = image } }, .{ .expand = .ratio, .gravity_x = 0.5, .gravity_y = 0.5, .corners = dvui.CornerRect.all(6) });
-                } else {
-                    dvui.icon(@src(), "Episode preview", icons.tvg.lucide.film, .{}, .{ .min_size_content = .{ .w = 28, .h = 28 }, .gravity_x = 0.5, .gravity_y = 0.5, .color_text = .{ .color = theme.colors.text_tertiary } });
-                }
-                if (dvui.clicked(preview.data(), .{})) playEpisode(ep_str);
-            }
-            {
-                var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = dvui.Rect.all(0) });
-                defer controls.deinit();
-                var number_buf: [32]u8 = undefined;
-                const number = std.fmt.bufPrint(&number_buf, "Episode {s}", .{ep_str}) catch "Episode";
-                if (dvui.button(@src(), number, .{}, .{
-                    .color_fill = .{ .color = theme.transparent },
-                    .color_fill_hover = .{ .color = theme.colors.bg_hover },
-                    .color_text = .{ .color = if (is_next) theme.colors.accent else theme.colors.text_primary },
-                    .border = dvui.Rect.all(0),
-                    .padding = dvui.Rect.all(0),
-                    .gravity_y = 0.5,
-                })) playEpisode(ep_str);
-                var action_space = dvui.box(@src(), .{}, .{ .expand = .horizontal, .padding = dvui.Rect.all(0) });
-                action_space.deinit();
-                if (busy or failed) {
-                    if (dvui.button(@src(), if (busy) "Cancel" else "Retry", .{}, .{
-                        .background = true,
-                        .color_fill = .{ .color = theme.transparent },
-                        .color_fill_hover = .{ .color = theme.colors.bg_hover },
-                        .color_text = .{ .color = theme.colors.accent },
-                        .border = dvui.Rect.all(0),
-                        .corners = theme.dims.rad_sm,
-                        .padding = .{ .x = 6, .y = 4, .w = 6, .h = 4 },
-                        .gravity_y = 0.5,
-                    })) {
-                        if (busy) cancelPlayback() else playEpisode(ep_str);
-                    }
-                } else if (components.iconButton(@src(), icons.tvg.lucide.play, "Play episode", is_next)) playEpisode(ep_str);
-                if (components.iconButton(@src(), if (watched) icons.tvg.lucide.@"circle-check-big" else icons.tvg.lucide.circle, if (watched) "Mark unwatched" else "Mark watched", watched)) toggleWatched(sel_idx, ep_num);
-            }
-            var title_buf: [256]u8 = undefined;
-            const title = if (busy) "Finding stream…" else if (failed) "Source unavailable" else if (a.episode_title_lens[ep_i] > 0)
-                safeUtf8Buf(a.episode_titles[ep_i][0..a.episode_title_lens[ep_i]], &title_buf)
-            else if (a.episode_aired_lens[ep_i] > 0)
-                a.episode_aired[ep_i][0..a.episode_aired_lens[ep_i]]
-            else if (is_next) "Up next" else if (watched) "Watched" else "";
-            var status_row = dvui.box(@src(), .{ .dir = .horizontal }, .{
-                .expand = .horizontal,
-                .padding = dvui.Rect.all(0),
-                .min_size_content = .{ .w = 0, .h = font.lineHeight() },
-            });
-
-            if (busy) dvui.spinner(@src(), .{
-                .color_text = .{ .color = theme.colors.accent },
-                .min_size_content = .{ .w = 12, .h = 12 },
-                .max_size_content = .{ .w = 12, .h = 12 },
-                .gravity_y = 0.5,
-                .margin = .{ .x = 0, .y = 0, .w = 6, .h = 0 },
-            });
-            var caption_buf: [288]u8 = undefined;
-            const caption = std.fmt.bufPrint(&caption_buf, "{s}{s}", .{ if (!busy and !failed and a.episode_filler[ep_i]) "Filler · " else "", title }) catch title;
-            var caption_wd: dvui.WidgetData = undefined;
-            dvui.labelNoFmt(@src(), caption, .{}, .{
-                .data_out = &caption_wd,
-                .expand = .horizontal,
-                .padding = dvui.Rect.all(0),
-                .color_text = .{ .color = if (busy) theme.colors.accent else if (failed) theme.colors.warning else theme.colors.text_secondary },
-                .min_size_content = .{ .w = 0, .h = font.lineHeight() },
-                .max_size_content = .{ .w = @max(1, layout.width - 20), .h = font.lineHeight() },
-            });
-            components.tip(@src(), caption_wd, caption);
-            status_row.deinit();
-            var meta_buf: [96]u8 = undefined;
-            const status = if (watched) "Watched" else if (is_next) "Up next" else "";
-            const date = a.episode_aired[ep_i][0..a.episode_aired_lens[ep_i]];
-            const meta = if (a.episode_scores[ep_i] > 0)
-                std.fmt.bufPrint(&meta_buf, "Rated {d:.1}  {s}{s}{s}", .{ a.episode_scores[ep_i], status, if (status.len > 0 and date.len > 0) " · " else "", date }) catch status
-            else
-                std.fmt.bufPrint(&meta_buf, "{s}{s}{s}", .{ status, if (status.len > 0 and date.len > 0) " · " else "", date }) catch status;
-            dvui.labelNoFmt(@src(), meta, .{}, .{ .expand = .horizontal, .padding = dvui.Rect.all(0), .font = font.withSize(11), .color_text = .{ .color = if (is_next) theme.colors.accent else theme.colors.text_tertiary } });
-        }
+        for (first..@min(first + layout.columns, a.episode_count)) |ep_i| renderEpisodeCard(sel_idx, ep_i, card_w, next, tint);
     }
     if (visible.last < layout.rows) {
         var spacer = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 1, .h = pitch * @as(f32, @floatFromInt(layout.rows - visible.last)) }, .padding = dvui.Rect.all(0) });
         spacer.deinit();
     }
+}
+
+fn renderEpisodeCard(sel_idx: usize, ep_i: usize, card_w: f32, next: usize, tint: ?@import("../core/artwork_tint_pure.zig").Rgb) void {
+    const a = &state.app.anime;
+    const ep_str = a.episode_list[ep_i][0..a.episode_list_lens[ep_i]];
+    const ep_num = ep_i + 1;
+    const watched = a.episode_watched[ep_i];
+    const is_next = ep_num == next;
+    const requested = playbackEpisode() == ep_num;
+    const busy = requested and a.stream_loading.load(.acquire);
+    const failed = requested and playback_failed.load(.acquire);
+
+    // Focus-within (previous frame) keeps the watched toggle reachable by
+    // keyboard: Tab onto the card's cover/title reveals it for the next Tab.
+    const focus_mark = dvui.lastFocusedIdInFrame();
+    var card = media_card.begin(@src(), .{ .id = ep_i, .width = card_w, .aspect = .wide, .footer = EP_FOOTER, .margin = EP_MARGIN });
+    defer card.end();
+    const card_id = card.outer.data().id;
+    // Touch has no hover: phones always show the toggle.
+    const reveal = @import("../core/platform_pure.zig").mobile or card.hovered() or (dvui.dataGet(null, card_id, "focus_within", bool) orelse false);
+
+    // ── Artwork: still, tinted placeholder, or a skeleton while it decodes ──
+    {
+        const visible = card.cover.button.data().visible();
+        const url = episode_thumbnails[ep_i][0..episode_thumbnail_lens[ep_i]];
+        const tex = if (visible) anime_images.get(url) else null;
+        media_card.art(tex, .{
+            .loading = visible and url.len > 0 and !anime_images.failed(url),
+            .placeholder = icons.tvg.lucide.clapperboard,
+            .natural = if (tex) |t| dvui.Size{ .w = @floatFromInt(t.width), .h = @floatFromInt(t.height) } else null,
+            .tint = tint,
+        });
+        if (watched and !busy) media_card.dimArt(media_card.RADIUS);
+        // "Up next" is the page's only accent on the grid.
+        if (is_next and !busy) media_card.badge(.top_left, "Up next", .accent);
+        if (busy) {
+            dvui.spinner(@src(), .{
+                .color_text = .{ .color = theme.colors.text_primary },
+                .min_size_content = theme.iconSize(.lg),
+                .max_size_content = dvui.Options.MaxSize.size(theme.iconSize(.lg)),
+                .gravity_x = 0.5,
+                .gravity_y = 0.5,
+            });
+        } else if (card.cover.hovered()) media_card.hoverPlayGlyph();
+        if (card.endCover()) playEpisode(ep_str);
+    }
+
+    // ── Footer: one title, one meta line (+ state / hover action) ──
+    const has_title = a.episode_title_lens[ep_i] > 0;
+    var title_buf: [256]u8 = undefined;
+    var number_buf: [32]u8 = undefined;
+    const title = if (busy) "Finding stream…" else if (failed) "Source unavailable" else if (has_title)
+        safeUtf8Buf(a.episode_titles[ep_i][0..a.episode_title_lens[ep_i]], &title_buf)
+    else
+        std.fmt.bufPrint(&number_buf, "Episode {s}", .{ep_str}) catch "Episode";
+    if (media_card.titleInk(title, EP_FOOTER.title_lines, watched)) playEpisode(ep_str);
+    {
+        var row = media_card.actionRow();
+        defer row.deinit();
+        var meta_buf: [128]u8 = undefined;
+        const meta = episode_card.metaLine(.{
+            .number = ep_str,
+            .show_number = busy or failed or has_title,
+            .filler = a.episode_filler[ep_i],
+            .watched = watched,
+            .aired = a.episode_aired[ep_i][0..a.episode_aired_lens[ep_i]],
+            .score = a.episode_scores[ep_i],
+        }, &meta_buf);
+        const action_w: f32 = if (busy or failed or reveal) 26 else 0;
+        media_card.rowText(meta, card_w - 4 - action_w, if (watched) .tertiary else .secondary);
+        media_card.spacer();
+        if (busy) {
+            if (media_card.iconAction(@src(), icons.tvg.lucide.x, "Cancel", ep_i, false)) cancelPlayback();
+        } else if (failed) {
+            if (media_card.iconAction(@src(), icons.tvg.lucide.@"rotate-ccw", "Retry", ep_i, false)) playEpisode(ep_str);
+        } else if (reveal) {
+            if (media_card.iconAction(@src(), if (watched) icons.tvg.lucide.@"circle-check-big" else icons.tvg.lucide.circle, if (watched) "Mark unwatched" else "Mark watched", ep_i, false)) toggleWatched(sel_idx, ep_num);
+        }
+    }
+
+    // ── Right-click: the same actions, always reachable ──
+    {
+        const ctext = dvui.context(@src(), .{ .rect = card.outer.data().borderRectScale().r }, .{ .id_extra = ep_i });
+        defer ctext.deinit();
+        if (ctext.activePoint()) |cp| {
+            var fw = dvui.floatingMenu(@src(), .{ .from = dvui.Rect.Natural.fromPoint(cp) }, .{
+                .id_extra = ep_i,
+                .color_fill = .{ .color = theme.colors.bg_surface },
+                .color_border = .{ .color = theme.colors.border_subtle },
+            });
+            defer fw.deinit();
+            if (dvui.menuItemLabel(@src(), "Play", .{}, .{ .expand = .horizontal, .id_extra = ep_i, .color_text = .{ .color = theme.colors.text_primary } }) != null) {
+                playEpisode(ep_str);
+                fw.close();
+            }
+            if (dvui.menuItemLabel(@src(), if (watched) "Mark unwatched" else "Mark watched", .{}, .{ .expand = .horizontal, .id_extra = ep_i, .color_text = .{ .color = theme.colors.text_primary } }) != null) {
+                toggleWatched(sel_idx, ep_num);
+                fw.close();
+            }
+        }
+    }
+    dvui.dataSet(null, card_id, "focus_within", dvui.lastFocusedIdInFrameSince(focus_mark) != null);
 }
 
 // ══════════════════════════════════════════════════════════
@@ -3772,20 +3733,16 @@ fn renderRelationsRail() void {
     var wrap = dvui.box(@src(), .{ .dir = .vertical }, .{
         .id_extra = 80000,
         .expand = .horizontal,
-        .padding = .{ .x = 8, .y = 2, .w = 8, .h = 4 },
+        .padding = .{ .x = theme.spacing.xl, .y = 0, .w = theme.spacing.xl, .h = theme.spacing.sm },
     });
     defer wrap.deinit();
 
-    _ = dvui.label(@src(), "Seasons & Related", .{}, .{
-        .id_extra = 80001,
-        .color_text = .{ .color = theme.colors.text_secondary },
-        .padding = .{ .x = 0, .y = 0, .w = 0, .h = 2 },
-    });
+    components.sectionHeader("Seasons & Related");
 
     if (state.app.anime.relations_loading and state.app.anime.relation_count == 0) {
         _ = dvui.label(@src(), "Loading related…", .{}, .{
             .id_extra = 80002,
-            .color_text = .{ .color = theme.colors.accent },
+            .color_text = .{ .color = theme.colors.text_tertiary },
         });
         return;
     }
@@ -3809,10 +3766,12 @@ fn renderRelationsRail() void {
             .id_extra = i + 80100,
             .background = true,
             .color_fill = .{ .color = theme.colors.bg_surface },
+            .color_fill_hover = .{ .color = theme.colors.bg_hover },
             .color_text = .{ .color = theme.colors.text_primary },
+            .border = dvui.Rect.all(0),
             .corners = theme.dims.rad_sm,
-            .padding = .{ .x = 8, .y = 3, .w = 8, .h = 3 },
-            .margin = .{ .x = 0, .y = 0, .w = 4, .h = 4 },
+            .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.xs },
+            .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = theme.spacing.sm },
         })) {
             jumpToAnime(rel.mal_id[0..rel.mal_id_len]);
         }

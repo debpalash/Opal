@@ -18,7 +18,16 @@ pub fn shouldNotify(enabled: bool, current: ?[]const u8, width: i64, height: i64
 /// API 36 emulator, where software decoding played the same file. `at_init`
 /// keeps desktop's start-up `auto-safe` vs the settings toggle's `auto`.
 pub fn optionValue(enabled: bool, android: bool, at_init: bool) [:0]const u8 {
+    return optionValueFor(enabled, android, comptime @import("builtin").os.tag == .ios, at_init);
+}
+
+/// iOS always renders through the SW render API (gpu_video is desktop-only),
+/// so the only useful hardware decoder is VideoToolbox with copy-back. Naming
+/// it skips auto probing and guarantees the battery-critical choice; mpv still
+/// falls back to software for codecs the device cannot decode.
+pub fn optionValueFor(enabled: bool, android: bool, ios: bool, at_init: bool) [:0]const u8 {
     if (android or !enabled) return "no";
+    if (ios) return "videotoolbox-copy";
     return if (at_init) "auto-safe" else "auto";
 }
 
@@ -26,9 +35,16 @@ test "Android decodes in software: mediacodec-copy hung the player (#229)" {
     try std.testing.expectEqualStrings("no", optionValue(true, true, true));
     try std.testing.expectEqualStrings("no", optionValue(true, true, false));
     try std.testing.expectEqualStrings("no", optionValue(false, true, true));
-    try std.testing.expectEqualStrings("auto-safe", optionValue(true, false, true));
-    try std.testing.expectEqualStrings("auto", optionValue(true, false, false));
+    try std.testing.expectEqualStrings("auto-safe", optionValueFor(true, false, false, true));
+    try std.testing.expectEqualStrings("auto", optionValueFor(true, false, false, false));
     try std.testing.expectEqualStrings("no", optionValue(false, false, false));
+}
+
+test "iOS decodes with VideoToolbox copy-back, not software (battery)" {
+    try std.testing.expectEqualStrings("videotoolbox-copy", optionValueFor(true, false, true, true));
+    try std.testing.expectEqualStrings("videotoolbox-copy", optionValueFor(true, false, true, false));
+    // The viewer's off switch still wins.
+    try std.testing.expectEqualStrings("no", optionValueFor(false, false, true, true));
 }
 
 test "hardware fallback waits for a real video and reports once" {

@@ -71,6 +71,7 @@ fn saveChecked() !void {
     setKey("ui_scale_auto", if (state.app.ui_scale_auto) "1" else "0");
     setKey("channel_previews", if (state.app.channel_previews) "1" else "0");
     setKey("reduce_motion", if (state.app.reduce_motion) "1" else "0");
+    setKey("unified_titlebar", if (state.app.unified_titlebar) "1" else "0");
     setKey("grid_mode", switch (state.app.grid_mode) {
         .auto => "auto",
         .cols_1 => "1",
@@ -621,6 +622,8 @@ fn applyConfig(key: []const u8, val: []const u8) void {
         state.app.ui_scale_auto = std.mem.eql(u8, val, "1");
     } else if (std.mem.eql(u8, key, "channel_previews")) {
         state.app.channel_previews = std.mem.eql(u8, val, "1");
+    } else if (std.mem.eql(u8, key, "unified_titlebar")) {
+        state.app.unified_titlebar = std.mem.eql(u8, val, "1");
     } else if (std.mem.eql(u8, key, "reduce_motion")) {
         state.app.reduce_motion = std.mem.eql(u8, val, "1");
         theme.setReducedMotion(state.app.reduce_motion);

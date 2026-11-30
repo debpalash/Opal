@@ -1735,11 +1735,7 @@ fn renderUniversalResults() void {
             if (group.category == .releases) releases += 1 else titles += 1;
         }
         var count_buf: [128]u8 = undefined;
-        const count = std.fmt.bufPrint(&count_buf, "{d} title{s} · {d} other release{s}{s}", .{
-            titles,   if (titles == 1) "" else "s",
-            releases, if (releases == 1) "" else "s",
-            if (view_cache.loading) " · searching…" else "",
-        }) catch "Results";
+        const count = @import("../ui/search_gallery_pure.zig").resultSummary(&count_buf, titles, releases, view_cache.loading);
         _ = dvui.label(@src(), "{s}", .{count}, .{ .color_text = .{ .color = theme.colors.text_secondary }, .padding = dvui.Rect.all(theme.spacing.sm) });
     }
     // Recall: "From your library" + "Moments" above the source results.
@@ -2199,7 +2195,14 @@ fn renderGalleryCard(group: *const search_content.Group, size: gallery_layout.Si
 fn renderGalleryHero(group: *const search_content.Group, width: f32, pending: *?ResultAction) void {
     const item = &view_cache.rows.?[group.representative];
     const key: usize = @truncate(group.identity);
-    var hero = dvui.box(@src(), .{ .dir = if (gallery_layout.stackedHero(width)) .vertical else .horizontal }, .{ .id_extra = 95000, .expand = .horizontal, .background = true, .color_fill = .{ .color = theme.colors.bg_surface }, .corners = dvui.CornerRect.all(theme.radius.lg), .padding = dvui.Rect.all(12), .margin = .{ .x = 0, .y = 0, .w = 0, .h = 12 } });
+    // The title's own colour washes in from the artwork side (last frame's
+    // decoded tint), fading into the surface — no flat grey slab.
+    const hero_tint: ?@import("../core/artwork_tint_pure.zig").Rgb = if (gallery_backdrop.tint) |t| t else if (galleryCover(group.identity)) |slot| slot.tint else null;
+    const hero_stops = [_]dvui.Gradient.Stop{
+        .{ .color = components.tintOver(hero_tint, theme.colors.bg_surface, 0.2), .offset = 0 },
+        .{ .color = theme.colors.bg_surface, .offset = 0.65 },
+    };
+    var hero = dvui.box(@src(), .{ .dir = if (gallery_layout.stackedHero(width)) .vertical else .horizontal }, .{ .id_extra = 95000, .expand = .horizontal, .background = true, .color_fill = .{ .gradient = .{ .linear = .{ .stops = &hero_stops, .angle_degrees = 0 } } }, .corners = dvui.CornerRect.all(theme.radius.xl), .box_shadow = theme.elevation.sm(), .padding = dvui.Rect.all(theme.spacing.lg), .margin = .{ .x = 0, .y = 0, .w = 0, .h = theme.spacing.xl } });
     defer hero.deinit();
     const preview = @import("search_preview.zig");
     if (item.source == .tmdb and item.catalog_id > 0) {
@@ -2211,7 +2214,7 @@ fn renderGalleryHero(group: *const search_content.Group, width: f32, pending: *?
     const has_backdrop = item.backdrop_url_len > 0 or has_preview_backdrop;
     const preview_active = preview_state.status == .playing or preview_state.status == .starting;
     const art_size = gallery_layout.heroArtSize(width, has_backdrop or preview_active);
-    var art = dvui.overlay(@src(), .{ .id_extra = key +% 8, .min_size_content = .{ .w = art_size.w, .h = art_size.h }, .max_size_content = .{ .w = art_size.w, .h = art_size.h }, .color_fill = .{ .color = theme.colors.bg_elevated }, .background = true, .corners = dvui.CornerRect.all(theme.radius.md), .margin = .{ .x = 0, .y = 0, .w = 20, .h = 0 } });
+    var art = dvui.overlay(@src(), .{ .id_extra = key +% 8, .min_size_content = .{ .w = art_size.w, .h = art_size.h }, .max_size_content = .{ .w = art_size.w, .h = art_size.h }, .color_fill = .{ .color = theme.colors.bg_elevated }, .background = true, .corners = dvui.CornerRect.all(theme.radius.md), .box_shadow = theme.elevation.md(), .margin = .{ .x = 0, .y = 0, .w = theme.spacing.xl, .h = 0 } });
     if (preview_active) {
         if (art.data().visible()) preview.render(@src(), key +% 9, art_size.w, art_size.h);
     } else if (has_backdrop) {
@@ -2221,46 +2224,49 @@ fn renderGalleryHero(group: *const search_content.Group, width: f32, pending: *?
     art.deinit();
     var copy = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = 95001, .expand = .horizontal, .gravity_y = gallery_layout.heroCopyGravity(width), .padding = dvui.Rect.all(4) });
     defer copy.deinit();
-    _ = dvui.label(@src(), "{s}", .{galleryCategoryLabel(group.category)}, .{ .color_text = .{ .color = theme.colors.accent }, .font = dvui.themeGet().font_body.withSize(theme.font_size.small) });
+    // Category is a quiet eyebrow label, not an accent link.
+    var eyebrow_buf: [48]u8 = undefined;
+    const eyebrow = std.ascii.upperString(eyebrow_buf[0..@min(eyebrow_buf.len, galleryCategoryLabel(group.category).len)], galleryCategoryLabel(group.category)[0..@min(eyebrow_buf.len, galleryCategoryLabel(group.category).len)]);
+    _ = dvui.label(@src(), "{s}", .{eyebrow}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .font = dvui.themeGet().font_heading.withSize(theme.font_size.small) });
     const copy_width = @max(1, copy.data().contentRect().w);
-    const heading = theme.mediaTitleFont(item.name[0..item.name_len], dvui.themeGet().font_title.withSize(if (width < 760) 26 else 34));
+    const heading = theme.mediaTitleFont(item.name[0..item.name_len], dvui.themeGet().font_title.withSize(if (width < 760) theme.font_size.display else theme.font_size.hero));
     var title: [520]u8 = undefined;
     _ = dvui.label(@src(), "{s}", .{searchRowTitle(item.name[0..item.name_len], heading, copy_width, &title)}, .{ .id_extra = 95002, .color_text = .{ .color = theme.colors.text_primary }, .font = heading, .max_size_content = .{ .w = copy_width, .h = heading.textHeight() * 2 }, .margin = .{ .x = 0, .y = 4, .w = 0, .h = 8 } });
-    searchRowLine(95003, safeUtf8(item.detail[0..item.detail_len]), dvui.themeGet().font_body.withSize(theme.font_size.small), copy_width, theme.colors.text_secondary);
+    if (item.detail_len > 0) searchRowLine(95003, safeUtf8(item.detail[0..item.detail_len]), dvui.themeGet().font_body.withSize(theme.font_size.subtitle), copy_width, theme.colors.text_secondary);
     if (item.summary_len > 0) {
         var summary = dvui.textLayout(@src(), .{ .break_lines = true }, .{ .id_extra = 95004, .expand = .horizontal, .background = false, .color_fill = .{ .color = theme.transparent }, .max_size_content = .{ .w = copy_width, .h = dvui.themeGet().font_body.textHeight() * 4 }, .margin = .{ .x = 0, .y = 10, .w = 0, .h = 12 } });
-        summary.addText(safeUtf8(item.summary[0..item.summary_len]), .{ .color_text = .{ .color = theme.colors.text_secondary } });
+        summary.addText(safeUtf8(item.summary[0..item.summary_len]), .{ .color_text = .{ .color = theme.colors.text_secondary }, .font = dvui.themeGet().font_body.withSize(theme.font_size.subtitle).withLineHeight(theme.line_height.relaxed) });
         summary.deinit();
     }
     var actions = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .id_extra = 95005, .expand = .horizontal });
     const television = item.source == .tmdb and std.mem.eql(u8, item.catalog_kind[0..item.catalog_kind_len], "tv");
     if (item.source != .tmdb or television) {
-        if (components.actionButton(@src(), if (television) "Episodes" else "Open", .primary, 95006)) pending.* = .{ .idx = group.representative };
+        if (components.heroButton(@src(), if (television) icons.tvg.lucide.@"list-video" else icons.tvg.lucide.play, if (television) "Episodes" else "Open", .primary, 95006)) pending.* = .{ .idx = group.representative };
     }
     if (group.offer_count > 0) {
         var source_text: [48]u8 = undefined;
         const text = std.fmt.bufPrint(&source_text, "Sources ({d})", .{groupSourceTotal(group)}) catch "Sources";
-        if (components.actionButton(@src(), text, .secondary, 95007)) gallery_show_sources = !gallery_show_sources;
+        if (components.heroButton(@src(), icons.tvg.lucide.layers, text, .secondary, 95007)) gallery_show_sources = !gallery_show_sources;
     }
     const store = @import("library_store.zig");
     var identity: [32]u8 = undefined;
     const identity_text = std.fmt.bufPrint(&identity, "{x}", .{group.identity}) catch "";
     const saved = store.isFavorite("search", identity_text);
-    if (components.actionButton(@src(), if (saved) "Saved" else "Save", .secondary, 95008)) {
+    if (components.heroButton(@src(), if (saved) icons.tvg.lucide.@"bookmark-check" else icons.tvg.lucide.bookmark, if (saved) "Saved" else "Save", .secondary, 95008)) {
         var saved_link: [288]u8 = undefined;
         const reopen = std.fmt.bufPrint(&saved_link, "opal://search/{s}", .{item.name[0..item.name_len]}) catch "";
         store.setFavorite("search", identity_text, !saved, item.name[0..item.name_len], item.poster_url[0..item.poster_url_len], reopen);
         state.showToast(if (saved) "Removed from saved content" else "Saved to your library");
     }
     if (preview_state.canStart()) {
-        if (components.actionButton(@src(), "Preview", .secondary, 95009)) _ = preview.start();
+        if (components.heroButton(@src(), icons.tvg.lucide.clapperboard, "Preview", .secondary, 95009)) _ = preview.start();
     }
     if (preview_active) {
         if (components.actionButton(@src(), if (preview_state.muted) "Unmute" else "Mute", .secondary, 95010)) preview.setMuted(!preview_state.muted);
         if (components.actionButton(@src(), "Close preview", .secondary, 95011)) preview.closePlayback();
     }
     actions.deinit();
-    if (item.source == .tmdb and preview_state.status != .idle) searchRowLine(95012, preview_state.label(), dvui.themeGet().font_body.withSize(theme.font_size.small), copy_width, theme.colors.text_tertiary);
+    if (item.source == .tmdb and @import("search_preview_pure.zig").showsStatusLine(preview_state.status)) searchRowLine(95012, preview_state.label(), dvui.themeGet().font_body.withSize(theme.font_size.small), copy_width, theme.colors.text_tertiary);
 }
 
 fn showResult(item: *const @import("resolver.zig").ResolvedItem) bool {
@@ -2943,12 +2949,13 @@ pub fn renderNsfwModal() void {
 
     var win = dvui.floatingWindow(@src(), .{
         .modal = true,
+        .modal_alpha = components.backdropAlpha(),
         .open_flag = &state.app.nsfw_confirm_pending,
-    }, .{
+    }, components.dialogOptions(.{
         .min_size_content = .{ .w = 400, .h = 10 },
         .color_fill = .{ .color = theme.colors.bg_surface },
         .color_border = .{ .color = theme.colors.danger },
-    });
+    }));
     defer win.deinit();
 
     win.dragAreaSet(dvui.windowHeader("NSFW Warning", "", &state.app.nsfw_confirm_pending));

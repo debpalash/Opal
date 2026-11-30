@@ -114,6 +114,15 @@ pub fn appDeinit(win: *dvui.Window) void {
 /// desktop close-path saves are safe here.
 export fn opal_ios_background() callconv(.c) void {
     persist();
+    // Background audio keeps mpv running; stop decoding/scaling invisible video.
+    @import("core/power.zig").suspendBackgroundVideo();
+}
+export fn opal_ios_foreground() callconv(.c) void {
+    @import("core/power.zig").resumeBackgroundVideo();
+}
+/// NSProcessInfo Low Power Mode / thermal state (bridge.m, main thread).
+export fn opal_ios_power_changed(low_power: bool, thermal: c_int) callconv(.c) void {
+    @import("core/power.zig").setDeviceState(low_power, thermal);
 }
 fn persist() void {
     const config = @import("core/config.zig");

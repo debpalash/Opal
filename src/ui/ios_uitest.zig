@@ -38,6 +38,9 @@ const steps = [_]Step{
     .{ .name = "downloads", .enter = enterDownloads, .ready = always, .timeout_ms = 1_000 },
     .{ .name = "comics", .enter = enterComics, .ready = comicCovers, .timeout_ms = 25_000 },
     .{ .name = "settings", .enter = enterSettings, .ready = always, .timeout_ms = 1_000 },
+    // Phone tab bar: real touches on Library, then Browse (opens the hub).
+    .{ .name = "tab_library", .enter = tapLibraryTab, .ready = onLibrary, .timeout_ms = 5_000 },
+    .{ .name = "browse_hub", .enter = tapBrowseTab, .ready = browseHubOpen, .timeout_ms = 5_000 },
     .{ .name = "landscape", .enter = enterLandscape, .ready = isLandscape, .timeout_ms = 5_000 },
     .{ .name = "portrait", .enter = enterPortrait, .ready = isPortrait, .timeout_ms = 5_000 },
     .{ .name = "browser", .enter = enterBrowser, .ready = pageLoaded, .timeout_ms = 20_000 },
@@ -130,6 +133,11 @@ fn detail(name: []const u8, buf: []u8) []const u8 {
     if (std.mem.eql(u8, name, "browser")) {
         const b = &state.app.browser;
         return std.fmt.bufPrint(buf, "title=\"{s}\" loading={}", .{ b.title[0..@min(b.title_len, b.title.len)], b.is_loading.load(.acquire) }) catch "";
+    }
+    if (std.mem.eql(u8, name, "tab_library") or std.mem.eql(u8, name, "browse_hub")) {
+        const shell = @import("shell.zig");
+        var bar_buf: [96]u8 = undefined;
+        return std.fmt.bufPrint(buf, "route={s} hub={s} phone_nav={} tap=({d:.0},{d:.0} {d:.0}x{d:.0}) {s}", .{ @tagName(state.app.router.current), @tagName(shell.phoneHubOpen()), shell.phoneNavActive(), tap_rect.x, tap_rect.y, tap_rect.w, tap_rect.h, shell.phoneBarStateForTest(&bar_buf) }) catch "";
     }
     if (std.mem.eql(u8, name, "find_sources")) return std.fmt.bufPrint(buf, "sources={d}", .{@import("../services/resolver.zig").resultCount()}) catch "";
     if ((std.mem.eql(u8, name, "tv_play") or std.mem.eql(u8, name, "vq_play")) and state.app.router.current != .player) {
@@ -373,26 +381,54 @@ fn enterRadioPlay() void {
 fn onPlayer() bool {
     return state.app.router.current == .player;
 }
-/// A real touch (SDL finger events → dvui touch0) on the player's Back
-/// control: press now, release on the next poll.
+/// A real touch (SDL finger events → dvui touch0) on a control (the player's
+/// Back, a phone tab): press now, release on the next poll.
 var tap_pending_release = false;
+var tap_rect: dvui.Rect.Physical = .{};
 fn tapAt(action: dvui.Event.Mouse.Action) void {
-    const r = @import("ios_frame.zig").back_button_rect;
+    const r = tap_rect;
     const px = dvui.windowRectPixels();
     if (r.w <= 0 or px.w <= 0) return;
     _ = dvui.currentWindow().addEventPointer(.{ .button = .touch0, .action = action, .xynorm = .{ .x = (r.x + r.w / 2) / px.w, .y = (r.y + r.h / 2) / px.h } }) catch {};
 }
-fn tapBack() void {
+fn tapRect(r: dvui.Rect.Physical) void {
+    tap_rect = r;
     tapAt(.press);
     tap_pending_release = true;
 }
-/// Passes only if the tap left the player AND nothing re-opened it during
-/// the settle window (decide() polls after 1.5 s).
-fn leftPlayer() bool {
+fn releaseTap() void {
     if (tap_pending_release) {
         tap_pending_release = false;
         tapAt(.release);
     }
+}
+fn tapBack() void {
+    tapRect(@import("ios_frame.zig").back_button_rect);
+}
+/// Tablets keep the rail (no tab bar): navigate the way the rail would.
+fn tapLibraryTab() void {
+    const shell = @import("shell.zig");
+    if (!shell.phoneNavActive()) return state.app.router.navigate(.library);
+    tapRect(shell.phoneTabBounds(.library));
+}
+fn onLibrary() bool {
+    releaseTap();
+    return state.app.router.current == .library;
+}
+fn tapBrowseTab() void {
+    const shell = @import("shell.zig");
+    if (!shell.phoneNavActive()) return;
+    tapRect(shell.phoneTabBounds(.browse));
+}
+fn browseHubOpen() bool {
+    releaseTap();
+    const shell = @import("shell.zig");
+    return !shell.phoneNavActive() or shell.phoneHubOpen() == .browse;
+}
+/// Passes only if the tap left the player AND nothing re-opened it during
+/// the settle window (decide() polls after 1.5 s).
+fn leftPlayer() bool {
+    releaseTap();
     if (state.app.router.current != .player) left_once = true;
     return state.app.router.current != .player;
 }

@@ -1,6 +1,7 @@
 //! A non-blocking, bottom-right update card. Download and Restart are explicit.
 const std = @import("std");
 const dvui = @import("dvui");
+const components = @import("components.zig");
 const theme = @import("theme.zig");
 const c = @import("components.zig");
 const icons = @import("icons").tvg.lucide;
@@ -38,7 +39,7 @@ pub fn renderSnapshot(value: updater.Snapshot) Action {
     const height: f32 = @as(f32, if (value.last_error_len > 0) 290 else if (value.is_downloading) 270 else 240) + @as(f32, if (width < 360) 20 else 0);
     var rect: dvui.Rect = .{ .x = @max(12, window.w - width - 16), .y = @max(12, window.h - height - 78), .w = width, .h = height };
     var open = true;
-    var popup = dvui.floatingWindow(@src(), .{ .modal = false, .rect = &rect, .open_flag = &open, .resize = .none, .window_avoid = .none, .stay_above_parent_window = true }, .{ .padding = dvui.Rect.all(16), .background = true, .color_fill = .{ .color = theme.colors.bg_surface }, .border = dvui.Rect.all(1), .color_border = .{ .color = theme.colors.border_subtle }, .corners = theme.dims.rad_lg });
+    var popup = dvui.floatingWindow(@src(), .{ .modal = false, .rect = &rect, .open_flag = &open, .resize = .none, .window_avoid = .none, .stay_above_parent_window = true }, components.dialogOptions(.{ .padding = dvui.Rect.all(16), .background = true, .color_fill = .{ .color = theme.colors.bg_surface }, .border = dvui.Rect.all(1), .color_border = .{ .color = theme.colors.border_subtle }, .corners = theme.dims.rad_lg }));
     defer popup.deinit();
     popup_id = popup.data().id;
     bounds = popup.data().borderRectScale().r;

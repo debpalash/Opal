@@ -113,6 +113,7 @@ pub fn skeletonStateForTest() struct { count: usize, animated: bool } {
 }
 var worker_poll_timer_armed: bool = false;
 var waiting_timer_armed: bool = false;
+var waiting_interval_us: i32 = 0;
 
 /// Reset the call-order sequence counters used for id_extra by
 /// sectionHeader/divider/statusPill. MUST be called once at the top of every
@@ -149,10 +150,17 @@ pub fn pollRefresh(interval_us: i32) void {
 /// is far past the display refresh and it starves the playback threads it shares
 /// the process with. 33 ms (30 Hz) is indistinguishable for a spinner.
 pub fn animatedRefresh(interval_us: i32) void {
-    if (waiting_timer_armed) return;
+    // The power policy floors the rate (30 Hz on phones, slower on Low Power
+    // Mode / thermal pressure) so no caller can pin a hot device at 60 Hz.
+    const want = @max(interval_us, @import("../core/power.zig").minAnimIntervalUs(), 1);
+    // One shared timer: the fastest request of the frame wins, so a slow
+    // background poll drawn first cannot starve a spinner drawn later.
+    if (waiting_timer_armed and want >= waiting_interval_us) return;
     waiting_timer_armed = true;
+    waiting_interval_us = want;
     const timer_id = dvui.Id.extendId(null, @src(), 0);
-    if (dvui.timerDoneOrNone(timer_id)) dvui.timer(timer_id, @max(interval_us, 1));
+    const left = dvui.timerGet(timer_id);
+    if (left == null or left.? <= 0 or left.? > want) dvui.timer(timer_id, want);
 }
 
 /// Animated cover placeholder shared by every browse surface. One timer drives
@@ -160,12 +168,13 @@ pub fn animatedRefresh(interval_us: i32) void {
 pub fn coverSkeleton(src: std.builtin.SourceLocation, id_extra: usize, radius: f32) void {
     if (@import("builtin").is_test) skeleton_count_for_test += 1;
     const now_ms: i64 = @intCast(@divFloor(dvui.frameTimeNS(), std.time.ns_per_ms));
-    const motion = @import("theme_pure.zig").skeletonMotion(now_ms, @import("../core/state.zig").app.reduce_motion);
+    const power = @import("../core/power.zig");
+    const motion = @import("theme_pure.zig").skeletonMotion(now_ms, @import("../core/state.zig").app.reduce_motion or power.reduceMotion());
 
     if (motion.animate and !cover_skeleton_timer_armed) {
         cover_skeleton_timer_armed = true;
         const timer_id = dvui.Id.extendId(null, @src(), 0);
-        if (dvui.timerDoneOrNone(timer_id)) dvui.timer(timer_id, 40_000);
+        if (dvui.timerDoneOrNone(timer_id)) dvui.timer(timer_id, @max(40_000, power.minAnimIntervalUs()));
     }
 
     var stack = dvui.overlay(src, .{ .id_extra = id_extra, .expand = .both });
@@ -208,10 +217,14 @@ pub const CoverSlot = struct {
     failed: bool = false,
     url_hash: u64 = 0,
     desired_url_hash: u64 = 0,
+    /// Ambient tint sampled from the decoded pixels before upload (see
+    /// ambientFill); null until the art decodes.
+    tint: ?artwork_tint.Rgb = null,
 
     pub fn reset(self: *CoverSlot) void {
         if (self.fetching) return;
         poster.deinitPoster(&self.pixels, &self.tex);
+        self.tint = null;
         self.w = 0;
         self.h = 0;
         self.attempted = false;
@@ -236,6 +249,9 @@ pub fn pollCoverSlot(slot: *CoverSlot) void {
         slot.reset();
         slot.url_hash = desired;
     }
+    if (slot.tint == null and slot.tex == null) if (slot.pixels) |px| {
+        if (px.len == @as(usize, slot.w) * slot.h * 4) slot.tint = artwork_tint.ambientTint(px, slot.w, slot.h);
+    };
     _ = poster.uploadIfReady(&slot.pixels, slot.w, slot.h, &slot.tex);
     if (slot.fetching) {
         slot.attempted = true;
@@ -733,6 +749,161 @@ pub fn segment(
 /// glyph, no border.  Inactive: transparent fill + text_secondary glyph, no
 /// border.  Returns true on click.  Tooltip uses `dvui.tooltip` via the local
 /// `tip` helper.
+// ══════════════════════════════════════════════════════════
+// Premium surfaces — artwork-led detail pages ("black opal")
+// ══════════════════════════════════════════════════════════
+
+const artwork_tint = @import("../core/artwork_tint_pure.zig");
+
+fn tintToColor(c: artwork_tint.Rgb) dvui.Color {
+    return .{ .r = c.r, .g = c.g, .b = c.b, .a = 255 };
+}
+
+fn colorToTint(c: dvui.Color) artwork_tint.Rgb {
+    return .{ .r = c.r, .g = c.g, .b = c.b };
+}
+
+/// Stops must outlive the box that consumes them this frame; one page fill
+/// per frame, so a module-level array is enough.
+var ambient_stops: [3]dvui.Gradient.Stop = undefined;
+
+/// Page fill: an artwork-tinted glow bleeding down from the top edge into
+/// bg_deep — the colour flash a title brings with it. Flat bg_deep when no
+/// tint is known yet (artwork still decoding, or none). Use as `color_fill`.
+pub fn ambientFill(tint: ?artwork_tint.Rgb) dvui.ColorOrGradient {
+    const base = theme.colors.bg_deep;
+    const t = tint orelse return .{ .color = base };
+    const b = colorToTint(base);
+    ambient_stops = .{
+        .{ .color = tintToColor(artwork_tint.mix(b, t, 0.26)), .offset = 0 },
+        .{ .color = tintToColor(artwork_tint.mix(b, t, 0.08)), .offset = 0.22 },
+        .{ .color = base, .offset = 0.5 },
+    };
+    return .{ .gradient = .{ .linear = .{ .stops = &ambient_stops, .angle_degrees = 90 } } };
+}
+
+/// The title tint as an accent-strength colour (for a hairline, progress fill
+/// or glow ring) — falls back to the theme accent.
+pub fn tintAccent(tint: ?artwork_tint.Rgb) dvui.Color {
+    return if (tint) |t| tintToColor(t) else theme.colors.accent;
+}
+
+/// `base` washed with `amount` of the artwork tint (opaque result, so text
+/// contrast stays computable). `base` unchanged without a tint.
+pub fn tintOver(tint: ?artwork_tint.Rgb, base: dvui.Color, amount: f32) dvui.Color {
+    const t = tint orelse return base;
+    return tintToColor(artwork_tint.mix(colorToTint(base), t, amount));
+}
+
+/// Display-size title for detail heroes. Bold, tight, primary ink.
+pub fn heroTitle(src: std.builtin.SourceLocation, text: []const u8, compact: bool) void {
+    var tl = dvui.textLayout(src, .{}, .{
+        .expand = .horizontal,
+        .background = false,
+        .padding = dvui.Rect.all(0),
+        .font = dvui.themeGet().font_heading.withSize(if (compact) theme.font_size.display else theme.font_size.hero).withLineHeight(theme.line_height.tight),
+        .color_text = @import("color_compat.zig").wrap(tk.text_primary()),
+    });
+    tl.addText(text, .{});
+    tl.deinit();
+}
+
+/// Quiet metadata line under a hero title: "2024 · 3 seasons · 8.1".
+/// Empty parts are skipped; separators are tertiary ink.
+pub fn metaLine(src: std.builtin.SourceLocation, parts: []const []const u8) void {
+    var row = dvui.box(src, .{ .dir = .horizontal }, .{ .margin = .{ .x = 0, .y = tk.sp_xs, .w = 0, .h = 0 } });
+    defer row.deinit();
+    var shown: usize = 0;
+    for (parts, 0..) |part, i| {
+        if (part.len == 0) continue;
+        if (shown > 0) dvui.labelNoFmt(@src(), "·", .{}, .{ .id_extra = i * 2, .color_text = @import("color_compat.zig").wrap(tk.text_tertiary()), .padding = .{ .x = tk.sp_sm, .y = 0, .w = tk.sp_sm, .h = 0 } });
+        dvui.labelNoFmt(@src(), part, .{}, .{ .id_extra = i * 2 + 1, .color_text = @import("color_compat.zig").wrap(tk.text_secondary()), .padding = dvui.Rect.all(0) });
+        shown += 1;
+    }
+}
+
+/// Large call-to-action for heroes: icon + label, taller than actionButton
+/// so the one thing to do next is unmistakable.
+pub fn heroButton(src: std.builtin.SourceLocation, icon: []const u8, label: []const u8, kind: ActionKind, id_extra: usize) bool {
+    const fg = switch (kind) {
+        .primary => tk.text_on_accent(),
+        .secondary => tk.text_primary(),
+        .danger => tk.semantic_error(),
+    };
+    const fills = actionFills(kind);
+    var bw: dvui.ButtonWidget = undefined;
+    bw.init(src, .{}, .{
+        .id_extra = id_extra,
+        .color_fill = @import("color_compat.zig").wrap(fills[0]),
+        .color_fill_hover = @import("color_compat.zig").wrap(fills[1]),
+        .color_fill_press = @import("color_compat.zig").wrap(fills[2]),
+        .border = dvui.Rect.all(0),
+        .corners = tk.rad_md,
+        .padding = .{ .x = tk.sp_lg, .y = tk.sp_sm, .w = tk.sp_lg + 2, .h = tk.sp_sm },
+        .margin = .{ .x = 0, .y = 0, .w = tk.sp_sm, .h = 0 },
+        .box_shadow = if (kind == .primary) theme.elevation.sm() else null,
+    });
+    bw.processEvents();
+    bw.drawBackground();
+    {
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5 });
+        defer row.deinit();
+        dvui.icon(@src(), "", icon, .{}, .{
+            .color_text = @import("color_compat.zig").wrap(fg),
+            .min_size_content = theme.iconSize(.sm),
+            .gravity_y = 0.5,
+            .margin = .{ .x = 0, .y = 0, .w = tk.sp_sm, .h = 0 },
+        });
+        _ = dvui.labelNoFmt(@src(), label, .{}, .{ .color_text = @import("color_compat.zig").wrap(fg), .gravity_y = 0.5, .font = fontAt(tk.fs_subtitle).withWeight(.bold) });
+    }
+    bw.drawFocus();
+    const clicked = bw.clicked();
+    bw.deinit();
+    return clicked;
+}
+
+/// Dialog look + theme backdrop (defined in theme.zig so services that may only
+/// import the theme can use them too).
+pub const dialogOptions = theme.dialogOptions;
+pub const backdropAlpha = theme.backdropAlpha;
+
+/// Themed dialog title bar — replaces `dvui.windowHeader`, whose stock bold
+/// entypo cross and centered title ignored Opal's icon set and type ramp.
+/// Title left, lucide close at the right, hairline below. Returns the drag
+/// rect for `win.dragAreaSet`, exactly like `dvui.windowHeader`.
+pub fn dialogHeader(title: []const u8, open_flag: ?*bool) dvui.Rect.Physical {
+    var over = dvui.overlay(@src(), .{ .expand = .horizontal, .name = "DialogHeader" });
+    dvui.labelNoFmt(@src(), title, .{ .align_x = 0.0 }, .{
+        .expand = .horizontal,
+        .gravity_y = 0.5,
+        .font = dvui.themeGet().font_heading.withSize(theme.font_size.subtitle),
+        .color_text = @import("color_compat.zig").wrap(tk.text_primary()),
+        .padding = .{ .x = tk.sp_md, .y = tk.sp_sm, .w = 40, .h = tk.sp_sm },
+        .label = .{ .for_id = dvui.subwindowCurrentId() },
+    });
+    if (open_flag) |flag| {
+        var close_box = dvui.box(@src(), .{}, .{ .gravity_x = 1.0, .gravity_y = 0.5, .margin = .{ .x = 0, .y = 0, .w = tk.sp_xs, .h = 0 } });
+        if (iconButton(@src(), icons.tvg.lucide.x, "Close", false)) flag.* = false;
+        close_box.deinit();
+    }
+    // Same event handling as dvui.windowHeader: a press raises the dialog and
+    // continues into the window's drag-move.
+    for (dvui.events()) |*e| {
+        if (!dvui.eventMatch(e, .{ .id = over.data().id, .r = over.data().contentRectScale().r })) continue;
+        if (e.evt == .mouse and e.evt.mouse.action == .press and e.evt.mouse.button.pointer()) {
+            dvui.raiseSubwindow(dvui.subwindowCurrentId());
+        } else if (e.evt == .mouse and e.evt.mouse.action == .focus) {
+            e.handle(@src(), over.data());
+        }
+    }
+    var ret = over.data().rectScale().r;
+    over.deinit();
+    var line = dvui.box(@src(), .{}, .{ .expand = .horizontal, .background = true, .min_size_content = .{ .w = 1, .h = 1 }, .color_fill = @import("color_compat.zig").wrap(tk.border_subtle()) });
+    ret.h += line.data().rectScale().r.h;
+    line.deinit();
+    return ret;
+}
+
 pub fn iconButton(
     src: std.builtin.SourceLocation,
     icon: []const u8,

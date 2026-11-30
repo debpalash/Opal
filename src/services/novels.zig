@@ -2372,7 +2372,7 @@ const NOVEL_CARD_TARGET_W: f32 = 150;
 const NOVEL_ROW_PAD: f32 = 8;
 
 fn novelGrid(viewport_width: f32) media_card.pure.Columns {
-    return media_card.pure.columns(@max(1, viewport_width - 2 * NOVEL_ROW_PAD), NOVEL_CARD_TARGET_W, media_card.pure.MARGIN, 1, 64);
+    return media_card.gridColumns(.poster, @max(1, viewport_width - 2 * NOVEL_ROW_PAD), NOVEL_CARD_TARGET_W, 1, 64);
 }
 
 fn renderNovelCard(item: ListRow, index: usize, card_width: f32) void {

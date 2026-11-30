@@ -520,15 +520,16 @@ fn renderStreamKeyPopover() void {
     const dialog_size = theme.fitWindowSize(.{ .w = 320, .h = 130 }, .{ .w = 230, .h = 110 });
     var win = dvui.floatingWindow(@src(), .{
         .modal = true,
+        .modal_alpha = components.backdropAlpha(),
         .open_flag = &HeaderState.stream_key_open,
-    }, .{
+    }, components.dialogOptions(.{
         .min_size_content = dialog_size,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
         .corners = dvui.CornerRect.all(theme.radius.lg),
-    });
+    }));
     defer win.deinit();
 
-    win.dragAreaSet(dvui.windowHeader("Stream Key", "", &HeaderState.stream_key_open));
+    win.dragAreaSet(components.dialogHeader("Stream Key", &HeaderState.stream_key_open));
 
     var body = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .both,

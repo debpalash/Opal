@@ -15,6 +15,13 @@ extern fn opal_app_menu_set_wake(callback: *const fn () callconv(.c) void) void;
 extern fn opal_app_menu_test_new_tab() void;
 extern fn opal_app_menu_browser_context(active: c_int) void;
 extern fn opal_app_close_window() void;
+extern fn opal_window_unify_titlebar(sdl_window: ?*anyopaque) f64;
+
+/// Opt-in unified title bar; returns the traffic-light inset (pt), 0 if off.
+pub fn unifyTitlebar(sdl_window: ?*anyopaque) f32 {
+    if (!enabled) return 0;
+    return @floatCast(opal_window_unify_titlebar(sdl_window));
+}
 
 pub fn initIdentity() void {
     if (enabled) opal_app_identity_init();

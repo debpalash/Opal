@@ -112,17 +112,17 @@ pub fn renderNetworkTab() void {
             dvui.labelNoFmt(@src(), if (browser.engineReady(browser.active_engine)) "Installed" else "Not installed", .{}, .{
                 .id_extra = 3302,
                 .expand = .horizontal,
-                .color_text = @import("../color_compat.zig").wrap(if (browser.engineReady(browser.active_engine)) theme.colors.accent else theme.colors.text_secondary),
+                .color_text = @import("../color_compat.zig").wrap(if (browser.engineReady(browser.active_engine)) theme.colors.success else theme.colors.text_secondary),
                 .gravity_y = 0.5,
             });
             if (!browser.engineReady(browser.active_engine)) {
                 if (dvui.button(@src(), "Install", .{}, .{
                     .id_extra = 3303,
-                    .margin = .{ .x = 10, .y = 0, .w = 0, .h = 0 },
+                    .margin = .{ .x = theme.spacing.md, .y = 0, .w = 0, .h = 0 },
                     .color_fill = @import("../color_compat.zig").wrap(theme.colors.accent),
                     .color_text = @import("../color_compat.zig").wrap(theme.colors.text_on_accent),
                     .corners = theme.dims.rad_sm,
-                    .padding = .{ .x = 10, .y = 3, .w = 10, .h = 3 },
+                    .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.xs },
                 })) {
                     browser.installEngine();
                 }
@@ -307,7 +307,7 @@ pub fn renderNetworkTab() void {
                 .color_fill = @import("../color_compat.zig").wrap(theme.colors.accent),
                 .color_text = @import("../color_compat.zig").wrap(theme.colors.text_on_accent),
                 .corners = theme.dims.rad_sm,
-                .padding = .{ .x = theme.spacing.md, .y = 5, .w = theme.spacing.md, .h = 5 },
+                .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.xs },
             }) and !busy) {
                 state.markConfigDirty();
                 opds.testConnection();
@@ -322,7 +322,7 @@ pub fn renderNetworkTab() void {
                 .id_extra = 3408,
                 .color_text = @import("../color_compat.zig").wrap(if (state.app.opds.fetch_error) theme.colors.danger else theme.colors.text_secondary),
                 .gravity_y = 0.5,
-                .margin = .{ .x = 10, .y = 0, .w = 0, .h = 0 },
+                .margin = .{ .x = theme.spacing.md, .y = 0, .w = 0, .h = 0 },
             });
         }
     }
@@ -377,11 +377,11 @@ fn renderAudiobookshelfSection() void {
         });
         if (dvui.button(@src(), "Disconnect", .{}, .{
             .id_extra = 4003,
-            .margin = .{ .x = 10, .y = 0, .w = 0, .h = 0 },
+            .margin = .{ .x = theme.spacing.md, .y = 0, .w = 0, .h = 0 },
             .color_fill = @import("../color_compat.zig").wrap(theme.colors.bg_elevated),
             .color_text = @import("../color_compat.zig").wrap(theme.colors.text_primary),
             .corners = theme.dims.rad_sm,
-            .padding = .{ .x = 10, .y = 3, .w = 10, .h = 3 },
+            .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.xs },
         })) abs.disconnect();
         return;
     }
@@ -405,7 +405,7 @@ fn renderAudiobookshelfSection() void {
         .color_fill = @import("../color_compat.zig").wrap(theme.colors.accent),
         .color_text = @import("../color_compat.zig").wrap(theme.colors.text_on_accent),
         .corners = theme.dims.rad_sm,
-        .padding = .{ .x = theme.spacing.md, .y = 5, .w = theme.spacing.md, .h = 5 },
+        .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.xs },
         .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = 0 },
     })) {
         abs.authenticate();

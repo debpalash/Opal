@@ -3,6 +3,8 @@
 
 #import <AppKit/AppKit.h>
 #include <pthread.h>
+#include <SDL2/SDL.h>
+#include <SDL2/SDL_syswm.h>
 
 enum {
     OPAL_MENU_NONE = 0,
@@ -187,4 +189,21 @@ void opal_app_menu_init(const unsigned char *logo, size_t logo_len) {
 
         NSApp.mainMenu = bar;
     }
+}
+
+/// Unified title bar (opt-in): content extends under a transparent title bar
+/// so Opal's own top bar shares the row with the window buttons. Returns the
+/// width (pt) the bar must leave free on the left for the traffic lights, or 0
+/// when the window could not be reached (nothing changed).
+double opal_window_unify_titlebar(void *sdl_window) {
+    SDL_SysWMinfo info; SDL_VERSION(&info.version);
+    if (!sdl_window || !SDL_GetWindowWMInfo(sdl_window, &info)) return 0;
+    NSWindow *w = info.info.cocoa.window;
+    if (!w) return 0;
+    w.titlebarAppearsTransparent = YES;
+    w.titleVisibility = NSWindowTitleHidden;
+    w.styleMask |= NSWindowStyleMaskFullSizeContentView;
+    if (@available(macOS 11.0, *)) w.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    NSButton *zoom = [w standardWindowButton:NSWindowZoomButton];
+    return zoom ? NSMaxX(zoom.frame) + 10.0 : 78.0;
 }

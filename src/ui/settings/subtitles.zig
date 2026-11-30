@@ -216,7 +216,7 @@ pub fn renderSubtitlesTab() void {
             _ = dvui.label(@src(), "{s}", .{count_str}, .{
                 .id_extra = 4402,
                 .color_text = @import("../color_compat.zig").wrap(theme.colors.text_tertiary),
-                .margin = .{ .x = 0, .y = 6, .w = 0, .h = theme.spacing.xxs },
+                .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = theme.spacing.xxs },
             });
 
             for (0..engine.result_count) |ri| {
@@ -249,14 +249,14 @@ pub fn renderSubtitlesTab() void {
                         .id_extra = ri + 4700,
                         .color_text = @import("../color_compat.zig").wrap(theme.colors.text_secondary),
                         .gravity_y = 0.5,
-                        .margin = .{ .x = 6, .y = 0, .w = theme.spacing.xs, .h = 0 },
+                        .margin = .{ .x = theme.spacing.sm, .y = 0, .w = theme.spacing.xs, .h = 0 },
                     });
                 }
                 _ = dvui.label(@src(), "{s}", .{engine_mod.sourceName(r.source)}, .{
                     .id_extra = ri + 4800,
                     .color_text = @import("../color_compat.zig").wrap(theme.colors.text_tertiary),
                     .gravity_y = 0.5,
-                    .margin = .{ .x = theme.spacing.xxs, .y = 0, .w = 6, .h = 0 },
+                    .margin = .{ .x = theme.spacing.xxs, .y = 0, .w = theme.spacing.sm, .h = 0 },
                 });
 
                 if (engine.loaded_idx == @as(i32, @intCast(ri))) {
@@ -338,7 +338,7 @@ pub fn renderSubtitlesTab() void {
                         .id_extra = ri + 5600,
                         .color_text = @import("../color_compat.zig").wrap(theme.colors.text_secondary),
                         .gravity_y = 0.5,
-                        .margin = .{ .x = 0, .y = 0, .w = 6, .h = 0 },
+                        .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
                     });
                 }
 
@@ -366,7 +366,7 @@ pub fn renderSubtitlesTab() void {
                         .id_extra = ri + 5800,
                         .color_text = @import("../color_compat.zig").wrap(theme.colors.text_tertiary),
                         .gravity_y = 0.5,
-                        .margin = .{ .x = 6, .y = 0, .w = theme.spacing.xs, .h = 0 },
+                        .margin = .{ .x = theme.spacing.sm, .y = 0, .w = theme.spacing.xs, .h = 0 },
                     });
                 }
 
@@ -431,7 +431,7 @@ pub fn renderSubtitlesTab() void {
                         .id_extra = ri + 7300,
                         .color_text = @import("../color_compat.zig").wrap(theme.colors.text_secondary),
                         .gravity_y = 0.5,
-                        .margin = .{ .x = 0, .y = 0, .w = 6, .h = 0 },
+                        .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
                     });
                 }
 

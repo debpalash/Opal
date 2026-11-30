@@ -8,7 +8,7 @@ const alloc = @import("../core/alloc.zig").allocator;
 const search = @import("../services/search.zig");
 const resolver = @import("../services/resolver.zig");
 const capture = @import("native_capture.zig");
-const Case = struct { name: []const u8, route: router.Route, tab: state.DrawerTab = .TMDB, settings: state.SettingsTab = .General, plugin: router.PluginTab = .sources, sidebar: ?bool = null, navigate_anime: bool = false, hover_sidebar: bool = false, fullscreen_comics: bool = false, toggle_sidebar: bool = false, ui_scale: f32 = 1, scope: ?search.scope_model.Scope = null, remove_scope: bool = false, clear_query: bool = false, clear_query_click: bool = false, submit_query: bool = false, navigate_movies: bool = false, nav_api: bool = false, ranking_fixture: bool = false, comic_reader: bool = false, novels_empty: bool = false, anime_episodes: bool = false, wallpaper_performance: bool = false, continue_fixture: enum { empty, populated, hidden, filtered } = .empty };
+const Case = struct { name: []const u8, route: router.Route, tab: state.DrawerTab = .TMDB, settings: state.SettingsTab = .General, plugin: router.PluginTab = .sources, sidebar: ?bool = null, navigate_anime: bool = false, hover_sidebar: bool = false, fullscreen_comics: bool = false, toggle_sidebar: bool = false, ui_scale: f32 = 1, scope: ?search.scope_model.Scope = null, remove_scope: bool = false, clear_query: bool = false, clear_query_click: bool = false, submit_query: bool = false, navigate_movies: bool = false, nav_api: bool = false, ranking_fixture: bool = false, comic_reader: bool = false, novels_empty: bool = false, anime_episodes: bool = false, wallpaper_performance: bool = false, reading_mode: bool = false, continue_fixture: enum { empty, populated, hidden, filtered } = .empty };
 var current: Case = undefined;
 var first_frame = true;
 var preset: theme.ThemePreset = .midnight;
@@ -380,6 +380,15 @@ fn draw() !void {
     }
     const provider_mask = resolver.source_mask.load(.acquire);
     const render_start = @import("../core/io_global.zig").monotonicMilliTimestamp();
+    @import("shell.zig").desktop_reading_autohide = current.reading_mode;
+    defer @import("shell.zig").desktop_reading_autohide = false;
+    if (current.reading_mode and frames >= 2 and frames <= 3) {
+        // Read down a long grid with the pointer mid-page (off every edge).
+        _ = try dvui.currentWindow().addEventMouseMotion(.{ .pt = .{ .x = dvui.windowRectPixels().w * 0.6, .y = dvui.windowRectPixels().h * 0.6 } });
+        _ = try dvui.currentWindow().addEventMouseWheel(-400, .vertical, null);
+    }
+    // Then rest the pointer on the top edge: the bar must peek as an overlay.
+    if (current.reading_mode and frames == 5) _ = try dvui.currentWindow().addEventMouseMotion(.{ .pt = .{ .x = dvui.windowRectPixels().w * 0.5, .y = 2 } });
     if (current.wallpaper_performance and frames >= 2) {
         _ = try dvui.currentWindow().addEventMouseMotion(.{ .pt = .{ .x = dvui.windowRectPixels().w - 80, .y = 400 } });
         _ = try dvui.currentWindow().addEventMouseWheel(-800, .vertical, null);
@@ -389,6 +398,14 @@ fn draw() !void {
         try @import("shell.zig").render();
         scaled.deinit();
     } else try @import("shell.zig").render();
+    // Regression for "chrome always occupies the window while browsing":
+    // reading down folds the top bar and rail away on desktop.
+    if (current.reading_mode and frames == 7) {
+        try std.testing.expect(@import("shell.zig").readingChromeHiddenForTest());
+        try std.testing.expect(@import("shell.zig").readingPeekTopForTest());
+        // Content takes the full width: no sidebar column left behind.
+        try std.testing.expectEqual(@as(f32, 0), @import("shell.zig").sidebarBoundsForTest().sidebar.w);
+    }
     if (frames == 7 and std.mem.eql(u8, current.name, "podcast-episode-back")) {
         try std.testing.expectEqual(router.Route.browse, state.app.router.current);
         try std.testing.expect(@import("podcasts_ui.zig").episodeScrollYForTest() >= saved_episode_y);
@@ -427,11 +444,11 @@ fn draw() !void {
         try std.testing.expectEqual(@as(usize, 2000), stats.total);
         try std.testing.expect(stats.visible > 0 and stats.visible < 40);
         try std.testing.expect(stats.intersecting > 0);
-        if (frames == 7) std.debug.print("Wallpaper gallery: {d} loaded, {d} drawn; warmed render {d}ms\n", .{ stats.total, stats.visible, stats.render_ms });
+        if (frames == 7) std.log.info("Wallpaper gallery: {d} loaded, {d} drawn; warmed render {d}ms", .{ stats.total, stats.visible, stats.render_ms });
     }
     if (current.route == .browse and current.tab == .YouTube and frames >= 4) {
         const elapsed = @import("../core/io_global.zig").monotonicMilliTimestamp() - render_start;
-        std.debug.print("YouTube warmed layout frame: {d}ms\n", .{elapsed});
+        std.log.info("YouTube warmed layout frame: {d}ms", .{elapsed});
     }
     if (current.novels_empty) try std.testing.expect(@import("../services/novels.zig").landingRequestedForTest());
     try std.testing.expectEqual(provider_mask, resolver.source_mask.load(.acquire));
@@ -485,7 +502,8 @@ fn draw() !void {
         try std.testing.expect(toggle.y >= 0 and toggle.y + toggle.h <= rect.y + 1);
         try std.testing.expect(toggle.x + toggle.w <= dvui.windowRectPixels().w);
     }
-    if (frames >= 4 and current.route != .player) {
+    // Reading mode deliberately folds the rail away; layout checks skip it.
+    if (frames >= 4 and current.route != .player and !current.reading_mode) {
         const bounds = @import("shell.zig").sidebarBoundsForTest();
         const primary = @import("shell.zig").sidebarPrimaryBoundsForTest();
         const home = primary[0];
@@ -660,6 +678,7 @@ test "Native shell offline route pixel capture" {
         .{ .name = "scope-clear-click", .route = .search, .scope = .music, .clear_query_click = true },
         .{ .name = "scope-clear", .route = .search, .scope = .music, .clear_query = true },
         .{ .name = "wallpaper-large-grid", .route = .browse, .tab = .Wallpapers, .wallpaper_performance = true },
+        .{ .name = "reading-hides-chrome", .route = .browse, .tab = .Wallpapers, .reading_mode = true },
         .{ .name = "home", .route = .home },
         .{ .name = "home-continue", .route = .home, .continue_fixture = .populated },
         .{ .name = "home-continue-hidden", .route = .home, .continue_fixture = .hidden },

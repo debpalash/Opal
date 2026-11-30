@@ -3859,8 +3859,8 @@ pub fn renderContent() void {
     };
     if (visible_count == 0 and searching()) {
         const width = @import("../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale);
-        const grid = media_card.pure.columns(width, card_w, media_card.pure.MARGIN, 1, 24);
-        media_card.skeletonGrid(@src(), 97000, grid.count, card_w, .poster, CARD_FOOTER, 2);
+        const grid = media_card.gridColumns(.poster, width, card_w, 1, 24);
+        media_card.skeletonGrid(@src(), 97000, grid.count, @min(card_w, grid.card_w), .poster, CARD_FOOTER, 2);
         return;
     }
     if (visible_count == 0) {
@@ -3882,7 +3882,7 @@ pub fn renderContent() void {
     // Responsive columns from the live page width (one-frame lag on first paint).
     const rect_w = scroll.data().rect.w;
     const avail_w: f32 = @max(240, (if (rect_w > 1) rect_w else 900) - 8);
-    const grid = media_card.pure.columns(avail_w, card_w, media_card.pure.MARGIN, 1, 24);
+    const grid = media_card.gridColumns(.poster, avail_w, card_w, 1, 24);
     const cols = grid.count;
     const cw = grid.card_w;
 

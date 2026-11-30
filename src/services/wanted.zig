@@ -196,6 +196,13 @@ pub fn add(req: AddRequest) AddResult {
     return .{ .added = id };
 }
 
+/// Wanted-list id for a title, or null when it is not on the list (or the
+/// database is unavailable). Cheap indexed lookup; callers cache per dialog.
+pub fn lookup(kind: pure.Kind, title: []const u8, year: u16) ?i64 {
+    if (!ensureTable()) return null;
+    return findId(kind, std.mem.trim(u8, title, " \t\r\n"), year, 0, 0);
+}
+
 fn findId(kind: pure.Kind, title: []const u8, year: u16, season: u16, episode: u16) ?i64 {
     const stmt = db.prepare("SELECT id FROM wanted_items WHERE kind=?1 AND title=?2 AND year=?3 AND season=?4 AND episode=?5") orelse return null;
     defer db.finalize(stmt);

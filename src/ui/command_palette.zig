@@ -111,14 +111,14 @@ fn runCommand(cmd: Command) void {
 pub fn render() void {
     if (!state.app.command_palette_open) return;
     const dialog_size = theme.fitWindowSize(.{ .w = 480, .h = 420 }, .{ .w = 240, .h = 200 });
-    var win = dvui.floatingWindow(@src(), .{ .modal = true, .open_flag = &state.app.command_palette_open }, .{
+    var win = dvui.floatingWindow(@src(), .{ .modal = true, .modal_alpha = components.backdropAlpha(), .open_flag = &state.app.command_palette_open }, components.dialogOptions(.{
         .min_size_content = dialog_size,
         .max_size_content = .{ .w = dialog_size.w, .h = dialog_size.h },
         .color_fill = colors.wrap(theme.colors.bg_surface),
         .color_border = colors.wrap(theme.colors.border_subtle),
         .border = dvui.Rect.all(1),
         .corners = dvui.CornerRect.all(theme.radius.lg),
-    });
+    }));
     defer win.deinit();
     if (@import("builtin").is_test) dialog_rect = win.data().borderRectScale().r;
     const opening = dvui.firstFrame(win.data().id) or PaletteState.want_focus;

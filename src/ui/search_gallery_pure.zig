@@ -167,3 +167,22 @@ test "ready artwork must not refetch every rendered frame" {
     try std.testing.expect(!shouldFetchCover(true, false, true, false, false));
     try std.testing.expect(!shouldFetchCover(true, true, false, false, false));
 }
+
+/// Header line above search results: "8 titles", "8 titles · 2 other releases".
+/// The release clause is omitted at zero — "· 0 other releases" was noise.
+pub fn resultSummary(buf: []u8, titles: usize, releases: usize, loading: bool) []const u8 {
+    const busy: []const u8 = if (loading) " · searching…" else "";
+    if (releases == 0) return std.fmt.bufPrint(buf, "{d} title{s}{s}", .{ titles, if (titles == 1) "" else "s", busy }) catch "Results";
+    return std.fmt.bufPrint(buf, "{d} title{s} · {d} other release{s}{s}", .{
+        titles,   if (titles == 1) "" else "s",
+        releases, if (releases == 1) "" else "s",
+        busy,
+    }) catch "Results";
+}
+
+test "resultSummary drops the zero release clause (0 other releases regression)" {
+    var b: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("8 titles", resultSummary(&b, 8, 0, false));
+    try std.testing.expectEqualStrings("1 title · 1 other release", resultSummary(&b, 1, 1, false));
+    try std.testing.expectEqualStrings("3 titles · 2 other releases · searching…", resultSummary(&b, 3, 2, true));
+}

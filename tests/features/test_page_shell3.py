@@ -667,3 +667,35 @@ def test_dev_debounce_returns():
     if "DEBOUNCED 0.150" not in out:
         return "fail", f"unexpected debounce output: {out!r}"
     return "pass", f"{bash} debounce returns in 0.15s with the watcher pipe still open"
+
+
+@test("Phone browse grids and Settings route through the tested phone policy", "Page Shell")
+def test_phone_browse_and_settings_policy():
+    # iPhone regression: every browse grid used desktop column math (one giant
+    # poster/logo per row) and Settings showed a second icon rail. The decisions
+    # live in browse_layout_pure.zig / settings_phone_pure.zig (unit-tested);
+    # this keeps the GUI code routed through them.
+    layout = _src("src/ui/browse_layout_pure.zig")
+    card = _src("src/ui/media_card.zig")
+    card_pure = _src("src/ui/media_card_pure.zig")
+    phone_pure = _src("src/ui/settings_phone_pure.zig")
+    phone_ui = _src("src/ui/settings/phone.zig")
+    settings_entry = open(os.path.join(PROJECT_DIR, "src/ui/settings.zig"), encoding="utf-8").read()
+    checks = {
+        "pure regressions": 'test "regression: phone movie grid is not one giant poster per row"' in layout
+            and 'test "regression: phone radio and catalog grids are not one giant square per row"' in layout
+            and 'test "regression: phone settings has no second section rail"' in phone_pure,
+        "touch targets": "pub const TOUCH_TARGET: f32 = 44" in card_pure
+            and "pure.actionPad(phone())" in card and "MIN_TOUCH" in card,
+        "desktop untouched at comptime": "if (comptime !mobile) return false;" in card
+            and "if (comptime !mobile) return false;" in phone_ui,
+        "movies routed": "layout.posterGallery(" in _src("src/services/tmdb.zig")
+            and "media_card.cardFooter(POSTER_FOOTER)" in _src("src/services/tmdb.zig"),
+        "radio routed": "media_card.gridColumns(.square, avail_w, CARD_TARGET_W" in _src("src/services/radio.zig"),
+        "live tv routed": "media_card.gridColumns(.wide, avail_w, CARD_TARGET_W" in _src("src/services/iptv.zig"),
+        "youtube routed": "media_card.videoColumns(" in _src("src/services/youtube.zig"),
+        "settings single pane": "phone_settings.active(region_w)" in settings_entry
+            and "pure.frame(nav, fresh" in phone_ui and "pure.ROW_H" in phone_ui,
+    }
+    bad = [name for name, ok in checks.items() if not ok]
+    return ("fail", ", ".join(bad)) if bad else ("pass", "phone grids, 44pt card actions and single-pane Settings use the tested policy")

@@ -185,15 +185,15 @@ fn renderPrompt() void {
     const device = pending orelse return;
     var open = true;
     const size = theme.fitWindowSize(.{ .w = 360, .h = 220 }, .{ .w = 280, .h = 220 });
-    var win = dvui.floatingWindow(@src(), .{ .modal = true, .open_flag = &open, .resize = .none }, .{
+    var win = dvui.floatingWindow(@src(), .{ .modal = true, .modal_alpha = components.backdropAlpha(), .open_flag = &open, .resize = .none }, components.dialogOptions(.{
         .min_size_content = size,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
         .corners = theme.dims.rad_lg,
-    });
+    }));
     defer win.deinit();
     win.autoPosition();
     win.autoSize();
-    win.dragAreaSet(dvui.windowHeader("Audio output", "", &open));
+    win.dragAreaSet(components.dialogHeader("Audio output", &open));
     if (!open) {
         pending = null;
         return;

@@ -3,6 +3,8 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
 #import <ImageIO/ImageIO.h>
+#import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <sqlite3.h>
@@ -171,9 +173,51 @@ bool opal_ios_ui_test(void) {
     if (cached < 0) cached = [NSProcessInfo.processInfo.arguments containsObject:@"--ui-test"];
     return cached;
 }
+// ── Power: display-link pacing, Low Power Mode, thermal state ──
+// SDL's main-callback CADisplayLink runs the app every vsync (asking for up to
+// 120 Hz on ProMotion); dvui skips idle ticks, but the link's rate is the real
+// ceiling on how often the whole UI repaints. core/power.zig picks the range
+// each frame (power_policy_pure.zig); the hook applies it on the link's own
+// main-thread callback, so no extra synchronisation is needed.
+static int frame_min, frame_max, frame_preferred; // 0 = SDL's default range
+static int applied_min = -1, applied_max = -1, applied_preferred = -1;
+static void (*sdl_app_iteration)(id, SEL, CADisplayLink *);
+static void opal_app_iteration(id target, SEL cmd, CADisplayLink *link) {
+    if (frame_max > 0 && (frame_min != applied_min || frame_max != applied_max || frame_preferred != applied_preferred)) {
+        link.preferredFrameRateRange = CAFrameRateRangeMake(frame_min, frame_max, frame_preferred);
+        applied_min = frame_min; applied_max = frame_max; applied_preferred = frame_preferred;
+    }
+    sdl_app_iteration(target, cmd, link);
+}
+void opal_ios_set_frame_rate(int min, int max, int preferred) {
+    frame_min = min; frame_max = max; frame_preferred = preferred;
+}
+static void hook_display_link(void) {
+    if (sdl_app_iteration) return;
+    // SDL3 src/main/ios/SDL_sysmain_callbacks.m; the link is private to SDL.
+    Class cls = NSClassFromString(@"SDLIosMainCallbacksDisplayLink");
+    Method method = cls ? class_getInstanceMethod(cls, NSSelectorFromString(@"appIteration:")) : NULL;
+    if (!method) { fprintf(stderr, "opal: display-link pacing unavailable (SDL changed)\n"); return; }
+    sdl_app_iteration = (void (*)(id, SEL, CADisplayLink *))method_setImplementation(method, (IMP)opal_app_iteration);
+}
+static void publish_power_state(void) {
+    extern void opal_ios_power_changed(bool low_power, int thermal);
+    NSProcessInfo *info = NSProcessInfo.processInfo;
+    opal_ios_power_changed(info.isLowPowerModeEnabled, (int)info.thermalState);
+}
+static void observe_power(void) {
+    publish_power_state();
+    for (NSNotificationName name in @[NSProcessInfoPowerStateDidChangeNotification, NSProcessInfoThermalStateDidChangeNotification])
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { publish_power_state(); wake_ui(); }];
+}
+
 void opal_ios_ready(void) {
     extern void opal_ios_background(void);
+    extern void opal_ios_foreground(void);
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { opal_ios_background(); }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { opal_ios_foreground(); }];
+    hook_display_link();
+    observe_power();
     fprintf(stderr, "OPAL_IOS_UI_READY Zig/DVUI device build\n"); fflush(stderr);
     smoke_test = [NSProcessInfo.processInfo.arguments containsObject:@"--smoke-test"];
     if (smoke_test) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ opal_ios_open_demo(); });

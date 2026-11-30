@@ -401,7 +401,7 @@ fn renderItems() void {
     // Responsive poster grid (fills the page width; was one wide row per item).
     const rect_w = scroll.data().rect.w;
     const avail_w: f32 = @max(240, (if (rect_w > 1) rect_w else 900) - 8);
-    const grid = media_card.pure.columns(avail_w, 150, media_card.pure.MARGIN, 1, 12);
+    const grid = media_card.gridColumns(.poster, avail_w, 150, 1, 12);
     const cols: usize = grid.count;
     const card_w: f32 = @max(100, grid.card_w);
 

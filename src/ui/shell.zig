@@ -107,17 +107,113 @@ fn trackRailAutohide() void {
         rail_pure.update(&rail_auto, .route_changed);
     }
     const scale = dvui.windowNaturalScale() * @max(0.1, state.app.ui_scale);
+    const phone = phoneLayout();
     for (dvui.events()) |e| {
         if (e.evt != .mouse or !e.evt.mouse.button.touch()) continue;
         const me = e.evt.mouse;
         switch (me.action) {
-            .press => rail_pure.update(&rail_auto, .{ .press = me.p.x / scale - host_insets.left }),
+            .press => {
+                rail_pure.update(&rail_auto, .{ .press = me.p.x / scale - host_insets.left });
+                // Phone: a touch on the bottom edge brings the tab bar back.
+                if (phone and phone_nav.revealsBar((dvui.windowRectPixels().h - me.p.y) / dvui.windowNaturalScale())) rail_auto.visible = true;
+            },
             .motion => |d| rail_pure.update(&rail_auto, .{ .motion = d.y / scale }),
             else => {},
         }
     }
     if (was != rail_auto.visible) dvui.refresh(null, @src(), null);
 }
+
+// ── Phone navigation (mobile builds, phone-sized screens) ──
+// A bottom tab bar replaces the left rail; Browse and More open full-screen
+// destination hubs in the content area. Decisions live in phone_nav_pure.zig.
+const phone_nav = @import("phone_nav_pure.zig");
+/// iOS home-indicator safe inset (pt). The tab bar's fill runs under it.
+pub var safe_bottom: f32 = 0;
+var phone_hub: phone_nav.Hub = .none;
+/// Last frame's page-body top and the height of the bars below it (phones).
+var phone_body_y: f32 = 0;
+var phone_below_h: f32 = 0;
+/// Route + source the hub was opened over; navigating anywhere closes it.
+var phone_hub_route: Route = .home;
+var phone_hub_source: state.DrawerTab = .TMDB;
+var phone_tab_rects: [phone_nav.tabs.len]dvui.Rect.Physical = @splat(.{});
+
+fn phoneLayout() bool {
+    if (comptime !@import("../core/platform_pure.zig").mobile) return false;
+    const r = dvui.windowRect();
+    return phone_nav.usePhoneNav(true, r.w, r.h);
+}
+/// True while the bottom tab bar (not the rail) owns navigation.
+pub fn phoneNavActive() bool {
+    return phoneLayout();
+}
+/// Last drawn tab rect (zero while the bar is hidden) — the iOS UI walk taps it.
+pub fn phoneTabBounds(tab: phone_nav.Tab) dvui.Rect.Physical {
+    return phone_tab_rects[@backingInt(tab)];
+}
+pub fn phoneHubOpen() phone_nav.Hub {
+    return phone_hub;
+}
+/// Back closes an open Browse/More hub before navigating. True if it did.
+pub fn closePhoneHub() bool {
+    if (phone_hub == .none) return false;
+    phone_hub = .none;
+    dvui.refresh(null, @src(), null);
+    return true;
+}
+pub fn readingPeekTopForTest() bool {
+    return reading_peek.top and top_peek_window != null;
+}
+
+pub fn readingChromeHiddenForTest() bool {
+    return !rail_auto.visible;
+}
+
+/// macOS unified title bar: room (pt) kept free for the window buttons at the
+/// left of the top bar. 0 = native title bar (default).
+pub var mac_titlebar_inset: f32 = 0;
+
+/// Desktop reading-mode peek (overlay reveal) state; pointer in natural pt.
+var reading_pointer: struct { x: f32 = 1e9, y: f32 = 1e9 } = .{};
+var reading_peek: rail_pure.Peek = .{};
+var top_peek_rect: dvui.Rect.Physical = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+var top_peek_window: ?dvui.Id = null;
+const TOP_PEEK_H: f32 = 44;
+
+/// Off in native fixtures: their wheel-then-click scripts assume fixed chrome.
+pub var desktop_reading_autohide: bool = !@import("builtin").is_test;
+
+/// Desktop: reading (wheel/trackpad scrolling down) folds the top bar and the
+/// collapsed rail away so content gets the whole window; scrolling up, resting
+/// the pointer on the top/left edge, typing, or navigating brings them back.
+/// Same hysteresis as the touch rail (rail_autohide_pure.zig).
+fn trackDesktopChromeAutohide() void {
+    const was = rail_auto.visible;
+    if (rail_last_route != state.app.router.current) {
+        rail_last_route = state.app.router.current;
+        rail_pure.update(&rail_auto, .route_changed);
+    }
+    const scale = dvui.windowNaturalScale() * @max(0.1, state.app.ui_scale);
+    for (dvui.events()) |e| {
+        switch (e.evt) {
+            .mouse => |me| switch (me.action) {
+                // dvui: wheel_y > 0 scrolls up; the pure model wants "reading down".
+                .wheel_y => |wy| rail_pure.update(&rail_auto, .{ .scroll = -wy / scale }),
+                // Edges peek (overlay) instead of reflowing — see reading_peek.
+                .position => reading_pointer = .{ .x = me.p.x / scale - host_insets.left, .y = me.p.y / scale - host_insets.top },
+                else => {},
+            },
+            // Typing reveals the chrome — unless it is going into a peek
+            // overlay, which must keep its focused field in place.
+            .key => |ke| if (ke.action == .down and !reading_peek.top and !reading_peek.left) rail_pure.update(&rail_auto, .route_changed),
+            .text => if (!reading_peek.top and !reading_peek.left) rail_pure.update(&rail_auto, .route_changed),
+            else => {},
+        }
+    }
+    if (was != rail_auto.visible) dvui.refresh(null, @src(), null);
+}
+
 fn hostWindowRect() dvui.Rect.Natural {
     var r = dvui.windowRect();
     r.x += host_insets.left;
@@ -183,6 +279,10 @@ pub fn render() !void {
         ResponsiveState.last_tier = tier;
         dvui.refresh(null, @src(), null);
     }
+    const phone = phoneLayout();
+    // A hub belongs to the page it was opened over: any navigation (or a
+    // rotation into the tablet layout) closes it.
+    if (phone_hub != .none and (!phone or state.app.router.current != phone_hub_route or state.app.browse_source != phone_hub_source)) phone_hub = .none;
 
     // Immersive playback: on the Player route, give the video the whole window by
     // hiding the top nav (and compact bottom tabs) once the viewer goes idle or
@@ -271,7 +371,17 @@ pub fn render() !void {
     }
 
     if (cutout_band > 0) renderCutoutBand(compact);
-    if (!immersive) {
+    // Desktop reading mode: chrome folds away while scrolling down a page.
+    const desktop = !(comptime @import("../core/platform_pure.zig").mobile);
+    if (desktop and desktop_reading_autohide) trackDesktopChromeAutohide();
+    const reading_hides_chrome = desktop and desktop_reading_autohide and !rail_auto.visible and !browserToolbarActive() and !state.app.is_headless;
+    if (reading_hides_chrome) {
+        const prev = reading_peek;
+        const keep_top = top_peek_window != null and dvui.focusedSubwindowId() == top_peek_window.?;
+        reading_peek = rail_pure.peekFor(prev, reading_pointer.x, reading_pointer.y, TOP_PEEK_H * state.app.ui_scale, sidebar_layout.layout(live_width, false, true).sidebar * state.app.ui_scale, keep_top, sidebar_hover_expanded and dvui.focusedSubwindowId() != dvui.subwindowCurrentId());
+        if (prev.top != reading_peek.top or prev.left != reading_peek.left) dvui.refresh(null, @src(), null);
+    } else reading_peek = .{};
+    if (!immersive and !reading_hides_chrome) {
         // Fade the nav out over the same window as the control-bar fade
         // (footer.zig) instead of popping in one frame — a chrome layer
         // vanishing instantly above a smooth fade reads as a glitch. Self-
@@ -295,8 +405,9 @@ pub fn render() !void {
         const r = state.app.router.current;
         const base_layout = sidebar_layout.layout(live_width, sidebar_collapsed, sidebar_fixture orelse sidebar_user_expanded);
         // Touch has no hover: the last tap point would pin the peek open.
-        const peek = !(comptime @import("../core/platform_pure.zig").mobile) and !base_layout.expanded and live_width >= 400 and
-            sidebar_rect.w > 0 and sidebar_rect.contains(dvui.currentWindow().mouse_pt);
+        const peek = !(comptime @import("../core/platform_pure.zig").mobile) and live_width >= 400 and
+            ((reading_hides_chrome and reading_peek.left) or
+                (!base_layout.expanded and sidebar_rect.w > 0 and sidebar_rect.contains(dvui.currentWindow().mouse_pt)));
         if (peek != sidebar_hover_expanded) {
             sidebar_hover_expanded = peek;
             dvui.refresh(null, @src(), null);
@@ -307,16 +418,28 @@ pub fn render() !void {
         // scroll-up / left-edge touch / navigation (rail_autohide_pure.zig).
         if (comptime @import("../core/platform_pure.zig").mobile) {
             trackRailAutohide();
-            if (!base_layout.expanded and !rail_auto.visible) nav_layout = .{ .sidebar = 0, .content = live_width, .expanded = false };
+            // Phones: the bottom tab bar replaces the rail entirely.
+            if (phone or (!base_layout.expanded and !rail_auto.visible)) nav_layout = .{ .sidebar = 0, .content = live_width, .expanded = false };
+        } else if (reading_hides_chrome) {
+            nav_layout = .{ .sidebar = 0, .content = live_width, .expanded = false };
+            // The rail is gone: a stale rect must not trigger a hover peek.
+            sidebar_rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         }
+        // Phones: cap the page at what is left above the mini-player and tab
+        // bar (last frame's heights). A page without its own scroll area
+        // (e.g. Library with no sources) otherwise grew past the screen and
+        // squeezed the tab bar to zero height.
+        const body_max_h: f32 = if (phone) phone_nav.bodyMaxHeight(dvui.parentGet().data().contentRect().h, phone_body_y, phone_below_h) else std.math.floatMax(f32);
         var body = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .expand = .both,
             .min_size_content = .{ .w = live_width, .h = 0 },
-            .max_size_content = .{ .w = live_width, .h = std.math.floatMax(f32) },
+            .max_size_content = .{ .w = live_width, .h = body_max_h },
         });
         defer body.deinit();
+        phone_body_y = body.data().rect.y;
         if (nav_layout.sidebar > 0) renderSidebar(nav_layout);
-        const rail_rect = sidebar_rect;
+        // Reading mode has no rail: a left-edge peek anchors to the body's edge.
+        const rail_rect = if (reading_hides_chrome) dvui.Rect.Physical{ .x = body.data().contentRectScale().r.x, .y = body.data().contentRectScale().r.y, .w = 0, .h = body.data().contentRectScale().r.h } else sidebar_rect;
         // Tight gutter so content fills the window (Browse/grids especially);
         // the player still bleeds edge-to-edge.
         const gutter: f32 = if (r == .player or browserToolbarActive()) 0 else if (tiny) theme.spacing.xs else theme.spacing.sm;
@@ -346,8 +469,14 @@ pub fn render() !void {
                 .plugins => @backingInt(state.app.plugin_tab),
                 else => 0,
             };
+            // A phone hub (Browse / More) fades in like a page of its own.
+            const hub_key: usize = switch (phone_hub) {
+                .none => 0,
+                .browse => 80,
+                .more => 90,
+            };
             var page_fade = dvui.animate(@src(), .{ .kind = .alpha, .duration = theme.motionDuration(theme.motion.base), .easing = theme.motion.enter }, .{
-                .id_extra = @as(usize, @backingInt(r)) * 100 + sub_key,
+                .id_extra = @as(usize, @backingInt(r)) * 100 + sub_key + hub_key,
                 .expand = .both,
             });
             defer page_fade.deinit();
@@ -357,7 +486,7 @@ pub fn render() !void {
             // Browse toolbar rows visibly interleaved).
             var page_col = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
             defer page_col.deinit();
-            try renderPage(r);
+            if (phone and phone_hub != .none) renderPhoneHub() else try renderPage(r);
         }
         content.deinit();
         if (sidebar_hover_expanded) {
@@ -391,10 +520,37 @@ pub fn render() !void {
         }
     }
 
+    // Reading-mode top peek: the bar floats over the page (no reflow) while
+    // the pointer rests at the top edge or a field inside it has focus.
+    if (reading_hides_chrome and reading_peek.top) {
+        const host = hostWindowRect();
+        var rect: dvui.Rect = .{ .x = host.x, .y = host.y, .w = host.w, .h = TOP_PEEK_H * state.app.ui_scale };
+        var peek_win = dvui.floatingWindow(@src(), .{ .rect = &rect, .center_on = dvui.Rect.Natural.cast(rect), .window_avoid = .none, .resize = .none, .stay_above_parent_window = true }, .{
+            .background = true,
+            .color_fill = .{ .color = theme.colors.bg_app },
+            .border = dvui.Rect.all(0),
+            .padding = dvui.Rect.all(0),
+            .margin = dvui.Rect.all(0),
+            .box_shadow = theme.elevation.md(),
+        });
+        top_peek_window = peek_win.data().id;
+        var scaled = dvui.scale(@src(), .{ .scale = &state.app.ui_scale }, .{ .expand = .both });
+        renderTopNav(compact, narrow);
+        scaled.deinit();
+        top_peek_rect = peek_win.data().borderRectScale().r;
+        peek_win.deinit();
+    } else top_peek_window = null;
+
     // Docked mini-player — keeps transport visible while browsing other pages.
+    // Phones measure it with the tab bar so the page body leaves them room.
+    var below = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
     if (state.app.router.current != .player and anyHasMedia()) {
         footer.renderGlobalBottomTray();
     }
+    // Phones: tab bar below the mini-player, above the home indicator.
+    if (phone) renderPhoneTabBar() else phone_tab_rects = @splat(.{});
+    phone_below_h = if (phone) below.data().rect.h else 0;
+    below.deinit();
 
     // Stream-key popover — floating, opened from the overflow menu. (Its
     // legacy render site is the header, which never runs in the shell.)
@@ -424,12 +580,15 @@ fn renderTopNav(compact: bool, narrow: bool) void {
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_app),
         .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
         .border = .{ .x = 0, .y = 0, .w = 0, .h = 1 },
-        .padding = .{ .x = theme.spacing.xs, .y = 3, .w = theme.spacing.xs, .h = 3 },
+        .padding = .{ .x = theme.spacing.xs + mac_titlebar_inset / @max(0.1, state.app.ui_scale), .y = 3, .w = theme.spacing.xs, .h = 3 },
     });
     defer bar.deinit();
 
-    const in_band = cutout_band > 0;
-    if (!in_band) renderBrandAndToggle(browser_toolbar, compact);
+    // Phones: ONE row (query + scope chip + profile + More). The tab bar owns
+    // destinations, so neither the brand nor the sidebar toggle is needed.
+    const phone = phoneLayout();
+    const in_band = cutout_band > 0 and !phone;
+    if (!in_band and !phone) renderBrandAndToggle(browser_toolbar, compact);
     // Persistent navigation owns destinations; this row owns the single query.
     if (browser_toolbar) {
         @import("browser_hub.zig").renderToolbar();
@@ -465,6 +624,9 @@ fn renderCutoutBand(compact: bool) void {
         .padding = .{ .x = theme.spacing.sm, .y = offset, .w = theme.spacing.sm, .h = 0 },
     });
     defer band.deinit();
+    // Phones: the query row carries More and the tab bar carries navigation,
+    // so nothing flanks the island — the strip only keeps content clear of it.
+    if (phoneLayout()) return;
     var left = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0, .min_size_content = .{ .w = 0, .h = row_h } });
     renderBrandAndToggle(false, compact);
     left.deinit();
@@ -491,7 +653,9 @@ fn renderBrandAndToggle(browser_toolbar: bool, compact: bool) void {
             .max_size_content = .{ .w = 18, .h = 18 },
             .gravity_y = 0.5,
         });
-        if (!browser_toolbar or !compact) _ = dvui.label(@src(), "Opal", .{}, .{
+        // Desktop windows already carry "Opal" in the title bar: the logo is
+        // enough identity and the query gets the room. Phones keep the word.
+        if ((comptime @import("../core/platform_pure.zig").mobile) and (!browser_toolbar or !compact)) _ = dvui.label(@src(), "Opal", .{}, .{
             .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
             .gravity_y = 0.5,
             .margin = .{ .x = theme.spacing.xs, .y = 0, .w = 0, .h = 0 },
@@ -1226,6 +1390,283 @@ fn openSearch() void {
     focus_search_next_frame = true;
 }
 
+/// Full-screen readers (an open comic / novel chapter) own the whole screen.
+fn immersiveReaderOpen() bool {
+    if (state.app.router.current != .browse) return false;
+    return switch (state.app.browse_source) {
+        .Comics => state.app.comic.is_loading.load(.acquire) or state.app.comic.page_count > 0,
+        .Novels => state.app.novels.view == .reader,
+        else => false,
+    };
+}
+
+fn phoneTabLabel(tab: phone_nav.Tab) []const u8 {
+    return switch (tab) {
+        .home => i18n.t(.nav_home),
+        .search => i18n.t(.nav_search),
+        .library => i18n.t(.nav_library),
+        .browse => i18n.t(.nav_browse),
+        .more => i18n.t(.nav_more),
+    };
+}
+
+fn phoneTabIcon(tab: phone_nav.Tab) []const u8 {
+    return switch (tab) {
+        .home => icons.tvg.lucide.house,
+        .search => icons.tvg.lucide.search,
+        .library => icons.tvg.lucide.library,
+        .browse => icons.tvg.lucide.@"layout-grid",
+        .more => icons.tvg.lucide.ellipsis,
+    };
+}
+
+/// Walk diagnostics: the inputs behind the tab bar's visibility.
+pub fn phoneBarStateForTest(buf: []u8) []const u8 {
+    return std.fmt.bufPrint(buf, "scroll_visible={} kb_inset={d:.0} reader={} player={}", .{ rail_auto.visible, host_insets.bottom, immersiveReaderOpen(), state.app.router.current == .player }) catch "";
+}
+
+/// Phone bottom tab bar: Home · Search · Library · Browse · More. Hides with
+/// the rail auto-hide state (scroll down hides, scroll up / bottom-edge touch
+/// / navigation shows), in full-screen readers and under the keyboard.
+fn renderPhoneTabBar() void {
+    phone_tab_rects = @splat(.{});
+    if (!phone_nav.barVisible(.{
+        .on_player = state.app.router.current == .player,
+        .immersive_reader = immersiveReaderOpen(),
+        .keyboard_open = host_insets.bottom > 0,
+        .scroll_visible = rail_auto.visible,
+        .hub_open = phone_hub != .none,
+    })) return;
+    var bar = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{
+        .expand = .horizontal,
+        .background = true,
+        .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_app),
+        .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
+        .border = .{ .x = 0, .y = 1, .w = 0, .h = 0 },
+        .padding = .{ .x = theme.spacing.xs, .y = 0, .w = theme.spacing.xs, .h = phone_nav.bottomPad(safe_bottom) / @max(0.1, state.app.ui_scale) },
+    });
+    defer bar.deinit();
+    const lit = phone_nav.activeTab(@tagName(state.app.router.current), search_mod.currentScope() != .all, phone_hub);
+    for (phone_nav.tabs, 0..) |tab, i| {
+        const active = if (lit) |t| t == tab else false;
+        if (phoneTabButton(tab, active, i)) activatePhoneTab(tab);
+    }
+}
+
+fn phoneTabButton(tab: phone_nav.Tab, active: bool, i: usize) bool {
+    const label = phoneTabLabel(tab);
+    const fg = if (active) theme.colors.accent else theme.colors.text_tertiary;
+    var button: dvui.ButtonWidget = undefined;
+    button.init(@src(), .{}, .{
+        .label = .{ .text = label },
+        .id_extra = 9600 + i,
+        .expand = .horizontal,
+        .min_size_content = .{ .w = phone_nav.MIN_TOUCH, .h = phone_nav.MIN_TOUCH },
+        .max_size_content = dvui.Options.MaxSize.height(phone_nav.MIN_TOUCH),
+        .background = true,
+        // Touch leaves no hover: a hover fill would stick to the last tab.
+        .color_fill = @import("color_compat.zig").wrap(transparent),
+        .color_fill_hover = @import("color_compat.zig").wrap(transparent),
+        .color_fill_press = @import("color_compat.zig").wrap(theme.colors.bg_pressed),
+        .border = dvui.Rect.all(0),
+        .corners = theme.dims.rad_md,
+        .margin = dvui.Rect.all(0),
+        .padding = .{ .x = 0, .y = (phone_nav.BAR_HEIGHT - phone_nav.MIN_TOUCH) / 2, .w = 0, .h = (phone_nav.BAR_HEIGHT - phone_nav.MIN_TOUCH) / 2 },
+    });
+    button.processEvents();
+    button.drawBackground();
+    phone_tab_rects[i] = button.data().borderRectScale().r;
+    const child = button.data().options.strip().override(button.style());
+    var col = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5 });
+    dvui.icon(@src(), label, phoneTabIcon(tab), .{}, child.override(.{
+        .color_text = @import("color_compat.zig").wrap(fg),
+        .min_size_content = .{ .w = phone_nav.ICON, .h = phone_nav.ICON },
+        .max_size_content = .{ .w = phone_nav.ICON, .h = phone_nav.ICON },
+        .gravity_x = 0.5,
+    }));
+    dvui.labelNoFmt(@src(), label, .{}, child.override(.{
+        .color_text = @import("color_compat.zig").wrap(fg),
+        .font = dvui.themeGet().font_body.withSize(theme.font_size.small),
+        .gravity_x = 0.5,
+        .margin = dvui.Rect.all(0),
+        .padding = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = 0 },
+    }));
+    col.deinit();
+    if (!active) button.drawFocus();
+    const clicked = button.clicked();
+    button.deinit();
+    return clicked;
+}
+
+fn activatePhoneTab(tab: phone_nav.Tab) void {
+    const next = phone_nav.hubAfterTap(tab, phone_hub);
+    switch (tab) {
+        .home => state.app.router.navigate(.home),
+        .search => openSearch(),
+        .library => state.app.router.navigate(.library),
+        .browse, .more => {},
+    }
+    phone_hub = next;
+    phone_hub_route = state.app.router.current;
+    phone_hub_source = state.app.browse_source;
+    rail_auto.visible = true;
+    dvui.refresh(null, @src(), null);
+}
+
+/// Browse / More hub: the rail's destinations as an inset-grouped list of
+/// 44pt rows. Picking one navigates and closes the hub.
+fn renderPhoneHub() void {
+    var scroll = dvui.scrollArea(@src(), .{ .vertical_bar = .hide }, .{
+        .expand = .both,
+        .background = false,
+    });
+    defer scroll.deinit();
+    var col = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .expand = .horizontal,
+        .padding = .{ .x = theme.spacing.xs, .y = theme.spacing.sm, .w = theme.spacing.xs, .h = theme.spacing.xl },
+    });
+    defer col.deinit();
+    dvui.labelNoFmt(@src(), if (phone_hub == .more) i18n.t(.nav_more) else i18n.t(.nav_browse), .{}, .{
+        .font = dvui.themeGet().font_body.withSize(theme.font_size.display).withWeight(.bold),
+        .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
+        .margin = .{ .x = theme.spacing.xs, .y = 0, .w = 0, .h = theme.spacing.xs },
+    });
+    if (phone_hub == .more) renderMoreHub() else renderBrowseHub();
+}
+
+fn renderBrowseHub() void {
+    components.sectionHeader("Watch");
+    {
+        var card = hubCard(1);
+        defer card.deinit();
+        if (hubRow(i18n.t(.nav_watching), icons.tvg.lucide.tv, state.app.router.current == .watching, 9700)) pickHub(.watching);
+        hubSources(&WATCH_SOURCES, 9710);
+    }
+    components.sectionHeader("Listen");
+    {
+        var card = hubCard(2);
+        defer card.deinit();
+        hubSources(&LISTEN_SOURCES, 9730);
+    }
+    components.sectionHeader("Read");
+    {
+        var card = hubCard(3);
+        defer card.deinit();
+        hubSources(&READ_SOURCES, 9750);
+    }
+    components.sectionHeader("Web");
+    {
+        var card = hubCard(4);
+        defer card.deinit();
+        if (hubRow(i18n.t(.nav_browser), iconForTab(.Web), browseSourceActive(.Web), 9770)) {
+            phone_hub = .none;
+            state.navigateToTabNow(.Web);
+        }
+        hubSources(&CONNECTED_SOURCES, 9780);
+    }
+}
+
+fn renderMoreHub() void {
+    if (anyHasMedia()) {
+        var card = hubCard(10);
+        defer card.deinit();
+        if (hubRow("Now playing", icons.tvg.lucide.play, false, 9800)) pickHub(.player);
+    }
+    components.sectionHeader("Manage");
+    {
+        var card = hubCard(11);
+        defer card.deinit();
+        const manage_routes = [_]Route{ .downloads, .queue, .history, .assistant, .plugins };
+        const manage_tabs = [_]state.DrawerTab{ .Downloads, .Queue, .History, .AI, .Plugins };
+        for (manage_routes, manage_tabs, 0..) |route, tab, i| {
+            if (hubRow(tabLabel(tab), iconForTab(tab), state.app.router.current == route, 9810 + i)) pickHub(route);
+        }
+    }
+    components.sectionHeader("App");
+    {
+        var card = hubCard(12);
+        defer card.deinit();
+        if (hubRow(tabLabel(.Settings), iconForTab(.Settings), state.app.router.current == .settings, 9830)) pickHub(.settings);
+        if (hubRow("System and logs", iconForTab(.Logs), state.app.router.current == .system, 9831)) pickHub(.system);
+    }
+}
+
+fn pickHub(route: Route) void {
+    phone_hub = .none;
+    state.app.router.navigate(route);
+    dvui.refresh(null, @src(), null);
+}
+
+fn hubSources(sources: []const state.DrawerTab, id: usize) void {
+    for (sources, 0..) |source, i| {
+        if (hubRow(tabLabel(source), iconForTab(source), browseSourceActive(source), id + i + 1)) {
+            phone_hub = .none;
+            state.app.browse_source = source;
+            state.app.drawer_tab = source;
+            state.app.router.navigate(.browse);
+            dvui.refresh(null, @src(), null);
+        }
+    }
+}
+
+fn hubCard(id: usize) *dvui.BoxWidget {
+    return dvui.box(@src(), .{ .dir = .vertical }, .{
+        .id_extra = id,
+        .expand = .horizontal,
+        .background = true,
+        .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
+        .corners = theme.dims.rad_lg,
+        .padding = dvui.Rect.all(theme.spacing.xs),
+    });
+}
+
+fn hubRow(label: []const u8, glyph: []const u8, active: bool, id: usize) bool {
+    const fill = if (active) theme.colors.bg_selected else transparent;
+    var button: dvui.ButtonWidget = undefined;
+    button.init(@src(), .{}, .{
+        .label = .{ .text = label },
+        .id_extra = id,
+        .expand = .horizontal,
+        .min_size_content = .{ .w = 0, .h = phone_nav.MIN_TOUCH - 2 * theme.spacing.xs },
+        .max_size_content = dvui.Options.MaxSize.height(phone_nav.MIN_TOUCH - 2 * theme.spacing.xs),
+        .background = true,
+        .color_fill = @import("color_compat.zig").wrap(fill),
+        .color_fill_hover = @import("color_compat.zig").wrap(fill),
+        .color_fill_press = @import("color_compat.zig").wrap(theme.colors.bg_pressed),
+        .border = dvui.Rect.all(0),
+        .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
+        .corners = theme.dims.rad_md,
+        .margin = dvui.Rect.all(0),
+        .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.sm, .h = theme.spacing.xs },
+    });
+    button.processEvents();
+    button.drawBackground();
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+    const child = button.data().options.strip().override(button.style());
+    dvui.icon(@src(), label, glyph, .{}, child.override(.{
+        .color_text = @import("color_compat.zig").wrap(if (active) theme.colors.accent else theme.colors.text_secondary),
+        .min_size_content = .{ .w = 20, .h = 20 },
+        .max_size_content = .{ .w = 20, .h = 20 },
+        .gravity_y = 0.5,
+    }));
+    dvui.labelNoFmt(@src(), label, .{}, child.override(.{
+        .expand = .horizontal,
+        .gravity_y = 0.5,
+        .margin = .{ .x = theme.spacing.md, .y = 0, .w = 0, .h = 0 },
+    }));
+    dvui.icon(@src(), "Open", icons.tvg.lucide.@"chevron-right", .{}, child.override(.{
+        .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary),
+        .min_size_content = theme.iconSize(.xs),
+        .max_size_content = .{ .w = theme.iconSize(.xs).w, .h = theme.iconSize(.xs).h },
+        .gravity_y = 0.5,
+    }));
+    row.deinit();
+    if (!active) button.drawFocus();
+    const clicked = button.clicked();
+    button.deinit();
+    return clicked;
+}
+
 const SidebarGroup = enum(u3) { watch, listen, read, web, manage };
 
 fn sidebarGroup(group: SidebarGroup, label: []const u8, expanded: bool) bool {
@@ -1276,22 +1717,28 @@ fn sidebarButton(label: []const u8, glyph: []const u8, active: bool, expanded: b
 }
 
 fn sidebarRow(label: []const u8, glyph: []const u8, active: bool, expanded: bool, id: usize, group_heading: bool) bool {
+    // Premium pass: items are 28px (20 + 2×4) on the 4px grid, contiguous so
+    // Home/Search/Library stack edge to edge. Selection = bg_selected fill +
+    // accent glyph only; the label stays primary ink. Group headings use the
+    // sectionHeader treatment (uppercase, small bold, tertiary) with a
+    // spacing.md lead so Watch/Listen/Read read as dividers, not items.
+    const heading_gap: f32 = if (group_heading) theme.spacing.md else 0;
     var button: dvui.ButtonWidget = undefined;
     button.init(@src(), .{}, .{
         .label = .{ .text = label },
         .id_extra = id,
         .expand = .horizontal,
-        .min_size_content = .{ .w = 0, .h = 22 },
-        .max_size_content = .{ .w = 0, .h = 22 },
+        .min_size_content = .{ .w = 0, .h = if (group_heading) 16 else 20 },
+        .max_size_content = .{ .w = 0, .h = if (group_heading) 16 else 20 },
         .background = true,
-        .color_fill = @import("color_compat.zig").wrap(if (active) theme.colors.bg_elevated else theme.transparent),
-        .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
-        .color_fill_press = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
+        .color_fill = @import("color_compat.zig").wrap(if (active and !group_heading) theme.colors.bg_selected else theme.transparent),
+        .color_fill_hover = @import("color_compat.zig").wrap(if (active and !group_heading) theme.colors.bg_selected else theme.colors.bg_hover),
+        .color_fill_press = @import("color_compat.zig").wrap(theme.colors.bg_pressed),
         .border = dvui.Rect.all(0),
-        .color_text = @import("color_compat.zig").wrap(if (active) theme.colors.accent else if (group_heading) theme.colors.text_tertiary else theme.colors.text_secondary),
+        .color_text = @import("color_compat.zig").wrap(if (group_heading) theme.colors.text_tertiary else if (active) theme.colors.text_primary else theme.colors.text_secondary),
         .corners = theme.dims.rad_sm,
-        .margin = dvui.Rect.all(0),
-        .padding = .{ .x = 8, .y = 4, .w = 8, .h = 4 },
+        .margin = .{ .x = 0, .y = heading_gap, .w = 0, .h = 0 },
+        .padding = .{ .x = theme.spacing.sm, .y = theme.spacing.xs, .w = theme.spacing.sm, .h = theme.spacing.xs },
     });
     button.processEvents();
     if (id == 8703) anime_sidebar_rect = button.data().borderRectScale().r;
@@ -1312,25 +1759,39 @@ fn sidebarRow(label: []const u8, glyph: []const u8, active: bool, expanded: bool
     });
     const child = button.data().options.strip().override(button.style());
     const disclosure = group_heading and expanded;
+    // Accent marks the current selection only: the active item's glyph, or a
+    // collapsed group's glyph/chevron while it hides the active source.
+    const glyph_color = if (active) theme.colors.accent else if (group_heading) theme.colors.text_tertiary else theme.colors.text_secondary;
+    const glyph_size: dvui.Size = if (group_heading) theme.iconSize(.xs) else theme.iconSize(.sm);
     if (!disclosure) dvui.icon(@src(), label, glyph, .{}, child.override(.{
-        .min_size_content = .{ .w = 18, .h = 18 },
-        .max_size_content = .{ .w = 18, .h = 18 },
+        .color_text = @import("color_compat.zig").wrap(glyph_color),
+        .min_size_content = glyph_size,
+        .max_size_content = .{ .w = glyph_size.w, .h = glyph_size.h },
         .gravity_x = if (expanded) 0 else 0.5,
         .gravity_y = 0.5,
     }));
-    if (expanded) dvui.labelNoFmt(@src(), label, .{}, child.override(.{
-        .expand = .horizontal,
-        .font = if (group_heading) dvui.themeGet().font_heading.withSize(theme.font_size.small) else dvui.themeGet().font_body,
-        .gravity_y = 0.5,
-        .margin = .{ .x = if (group_heading) 0 else 8 },
-    }));
+    if (expanded) {
+        var upper_buf: [64]u8 = undefined;
+        const shown = if (group_heading and label.len <= upper_buf.len) blk: {
+            for (label, 0..) |c, i| upper_buf[i] = std.ascii.toUpper(c);
+            break :blk upper_buf[0..label.len];
+        } else label;
+        dvui.labelNoFmt(@src(), shown, .{}, child.override(.{
+            .expand = .horizontal,
+            .font = if (group_heading) dvui.themeGet().font_body.withSize(theme.font_size.small).withWeight(.bold) else dvui.themeGet().font_body,
+            .gravity_y = 0.5,
+            .margin = .{ .x = if (group_heading) 0 else theme.spacing.sm },
+        }));
+    }
     if (disclosure) dvui.icon(@src(), "Disclosure", glyph, .{}, child.override(.{
-        .min_size_content = theme.iconSize(.sm),
+        .color_text = @import("color_compat.zig").wrap(glyph_color),
+        .min_size_content = theme.iconSize(.xs),
+        .max_size_content = .{ .w = theme.iconSize(.xs).w, .h = theme.iconSize(.xs).h },
         .gravity_y = 0.5,
     }));
     row.deinit();
-    // A clicked row stays focused; the active fill + accent already mark it,
-    // so only draw the ring on non-active rows (keyboard traversal).
+    // A clicked row stays focused; the selected fill + accent glyph already
+    // mark it, so only draw the ring on non-active rows (keyboard traversal).
     if (!active) button.drawFocus();
     if (!expanded) components.tipId(@src(), button.data().*, label, id);
     const clicked = button.clicked();
@@ -1575,7 +2036,9 @@ pub fn iconForTab(t: state.DrawerTab) []const u8 {
         .Novels => icons.tvg.lucide.@"book-marked",
         .Vndb => icons.tvg.lucide.@"gamepad-2",
         .Web => icons.tvg.lucide.globe,
-        .Anime => icons.tvg.lucide.tv,
+        // Distinct from Watching's tv glyph — the two sat adjacent in the
+        // Watch group wearing the same icon.
+        .Anime => icons.tvg.lucide.swords,
         .Drama => icons.tvg.lucide.clapperboard,
         .Podcasts => icons.tvg.lucide.podcast,
         .Radio => icons.tvg.lucide.radio,

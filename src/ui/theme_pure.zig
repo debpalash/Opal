@@ -49,6 +49,7 @@ pub const font_size = struct {
     pub const title: f32 = 15; // section/page headings (dvui font_heading)
     pub const headline: f32 = 18; // detail-page titles
     pub const display: f32 = 22; // hero titles (dvui font_title)
+    pub const hero: f32 = 30; // title over artwork on detail pages
 };
 
 fn expectAscending(steps: []const f32) !void {
@@ -67,7 +68,7 @@ test "radius steps ascend so nested shapes can step down one" {
 }
 
 test "font_size ramp ascends and body sits at the compact 11" {
-    try expectAscending(&.{ font_size.micro, font_size.small, font_size.body, font_size.subtitle, font_size.title, font_size.headline, font_size.display });
+    try expectAscending(&.{ font_size.micro, font_size.small, font_size.body, font_size.subtitle, font_size.title, font_size.headline, font_size.display, font_size.hero });
     try std.testing.expectEqual(@as(f32, 11), font_size.body);
 }
 

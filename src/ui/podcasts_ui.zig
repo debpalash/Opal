@@ -13,6 +13,8 @@ const safeUtf8Buf = @import("../core/text.zig").safeUtf8Buf;
 const pure = @import("../services/podcasts_pure.zig");
 const podcasts = @import("../services/podcasts.zig");
 const tmdb_pure = @import("../services/tmdb_pure.zig");
+const episode_pure = @import("podcast_episode_pure.zig");
+const anime_images = @import("anime_images.zig");
 
 const Snapshot = podcasts.Snapshot;
 const loadPopularOnce = podcasts.loadPopularOnce;
@@ -30,14 +32,22 @@ pub fn deinitPosters() void {
 }
 
 pub fn renderContent() void {
-    var pageroot = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
-    defer pageroot.deinit();
-
     // Populate the page on first open (no-op after the first fetch).
     loadPopularOnce();
 
     if (podcasts.retryEpisodesIfDue()) components.pollRefresh(500_000);
     const view = podcasts.snapshot();
+
+    // Show page: the artwork's tint glows down from the top of the page
+    // (premium pass, rule 1). get() drives the decode that tint() samples.
+    const show_art = if (view.selected_idx != null) view.selected_artwork[0..view.selected_artwork_len] else "";
+    if (show_art.len > 0) _ = anime_images.get(show_art);
+    var pageroot = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .expand = .both,
+        .background = show_art.len > 0,
+        .color_fill = if (show_art.len > 0) components.ambientFill(anime_images.tint(show_art)) else null,
+    });
+    defer pageroot.deinit();
     if (view.selected_idx == null) {
         renderSearchBar();
         var bar = browse_filters.begin(@src());
@@ -198,94 +208,131 @@ pub fn episodeScrollYForTest() f32 {
 var scroll_selection: ?u64 = null;
 var scroll_offset: usize = 0;
 
-fn renderEpisodes(view: *const Snapshot) void {
-    // Show context stays visible while the episode list scrolls.
-    {
-        var hdr = dvui.box(@src(), .{ .dir = .horizontal }, .{
-            .expand = .horizontal,
-            .padding = .{ .x = 12, .y = 12, .w = 12, .h = 12 },
-            .background = true,
-            .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
-        });
-        defer hdr.deinit();
+// Listening progress for the episodes on the current page, looked up lazily
+// (a few rows per frame) from the playback history and cached until the page
+// changes. Read-only: the player remains the only writer.
+const PROGRESS_UNKNOWN: f32 = -2;
+const PROGRESS_NONE: f32 = -1;
+const PROGRESS_LOOKUPS_PER_FRAME: usize = 6;
+var progress_cache: [200]f32 = @splat(PROGRESS_UNKNOWN);
+var progress_key: struct { selection: u64 = 0, offset: usize = 0, count: usize = 0 } = .{};
 
-        if (dvui.buttonIcon(@src(), "Back", icons.tvg.lucide.@"arrow-left", .{}, .{}, .{
-            .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
-            .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary),
-            .corners = theme.dims.rad_sm,
-            .gravity_y = 0.5,
-            .margin = .{ .x = 0, .y = 0, .w = 8, .h = 0 },
-        })) {
+/// Cached progress for row i; null when the episode has none.
+fn episodeProgress(view: *const Snapshot, i: usize, budget: *usize) ?episode_pure.Progress {
+    if (i >= progress_cache.len) return null;
+    if (progress_cache[i] == PROGRESS_UNKNOWN) {
+        if (budget.* == 0) return null;
+        budget.* -= 1;
+        progress_cache[i] = PROGRESS_NONE;
+        const e = &view.episodes[i];
+        const enclosure = e.audio_url[0..@min(e.audio_url_len, e.audio_url.len)];
+        var key_buf: [2048]u8 = undefined;
+        const key = @import("../player/watch_history_pure.zig").persistedTarget(enclosure, &key_buf).identity;
+        var pos: f64 = 0;
+        var dur: f64 = 0;
+        const db = @import("../core/db.zig");
+        if ((key.len > 0 and db.watchGetProgress(key, &pos, &dur)) or
+            (enclosure.len > 0 and !std.mem.eql(u8, key, enclosure) and db.watchGetProgress(enclosure, &pos, &dur)))
+        {
+            if (episode_pure.classify(pos, dur)) |p| progress_cache[i] = if (p.played) 2 else p.fraction;
+        }
+    }
+    const v = progress_cache[i];
+    if (v < 0) return null;
+    return if (v > 1) .{ .fraction = 1, .played = true } else .{ .fraction = v, .played = false };
+}
+
+fn renderEpisodes(view: *const Snapshot) void {
+    const layout_w = @import("../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale);
+    const compact = layout_w < 700;
+
+    if (progress_key.selection != view.episode_selection or progress_key.offset != view.episode_offset or progress_key.count != view.episode_count) {
+        progress_cache = @splat(PROGRESS_UNKNOWN);
+        progress_key = .{ .selection = view.episode_selection, .offset = view.episode_offset, .count = view.episode_count };
+    }
+    var lookup_budget: usize = PROGRESS_LOOKUPS_PER_FRAME;
+
+    // Slim top bar: Back stays reachable while the hero scrolls away with the
+    // list. No fill, no border — the ambient page fill shows through.
+    {
+        var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .expand = .horizontal,
+            .padding = .{ .x = theme.spacing.sm, .y = theme.spacing.sm, .w = theme.spacing.sm, .h = 0 },
+        });
+        defer bar.deinit();
+        if (components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Back", false)) {
             closeEpisodes();
             return;
-        }
-
-        var title_buf: [160]u8 = undefined;
-        const title = safeUtf8Buf(
-            view.selected_name[0..view.selected_name_len],
-            &title_buf,
-        );
-        if (view.selected_idx) |idx| {
-            if (idx < pod_posters.len) components.galleryCoverArt(@src(), 51001, &pod_posters[idx], view.selected_artwork[0..view.selected_artwork_len], icons.tvg.lucide.podcast, 6, 48, 48);
-        }
-        {
-            var info = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5, .margin = .{ .x = 10 } });
-            defer info.deinit();
-            dvui.labelNoFmt(@src(), title, .{}, .{ .expand = .horizontal, .font = theme.mediaTitleFont(title, dvui.themeGet().font_heading), .color_text = cc.wrap(theme.colors.text_primary), .padding = dvui.Rect.all(0) });
-            if (view.episode_total > 0) _ = dvui.label(@src(), "{d} episode{s}", .{ view.episode_total, if (view.episode_total == 1) "" else "s" }, .{ .font = media_card.metaFont(), .color_text = cc.wrap(theme.colors.text_secondary), .padding = dvui.Rect.all(0) });
         }
         if (view.episodes_loading) {
             dvui.spinner(@src(), .{
                 .color_text = @import("color_compat.zig").wrap(theme.colors.accent),
                 .min_size_content = theme.iconSize(.md),
                 .gravity_y = 0.5,
+                .margin = .{ .x = theme.spacing.sm, .y = 0, .w = 0, .h = 0 },
             });
         }
     }
 
     if (view.episode_count == 0) {
+        renderShowHero(view, compact, null);
         if (view.episodes_loading)
             components.loadingState("Loading episodes…")
         else if (view.episodes_failed) {
             components.emptyState(icons.tvg.lucide.podcast, "Feed unavailable", "Reconnecting automatically. Cached episodes will stay available.");
             if (view.selected_idx) |idx| {
-                if (dvui.button(@src(), "Retry now", .{}, .{
-                    .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
-                    .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
-                    .corners = theme.dims.rad_sm,
-                    .gravity_x = 0.5,
-                    .padding = .{ .x = 10, .y = 5, .w = 10, .h = 5 },
-                })) loadEpisodes(idx);
+                var center = dvui.box(@src(), .{}, .{ .gravity_x = 0.5 });
+                defer center.deinit();
+                if (components.actionButton(@src(), "Retry now", .secondary, 52104)) loadEpisodes(idx);
             }
         } else components.emptyState(icons.tvg.lucide.podcast, "No episodes found", "This show did not publish a readable RSS episode list.");
         return;
     }
-
-    if (view.episode_count < view.episode_total) {
-        var paging = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-        defer paging.deinit();
-        if (view.episode_offset > 0 and components.actionButton(@src(), "Previous episodes", .secondary, 52101))
-            podcasts.changeEpisodePage(view.generation, false);
-        _ = dvui.label(@src(), "{d}–{d} of {d} published episodes", .{ view.episode_offset + 1, view.episode_offset + view.episode_count, view.episode_total }, .{});
-        if (view.episode_offset + view.episode_count < view.episode_total and components.actionButton(@src(), "Next episodes", .secondary, 52102))
-            podcasts.changeEpisodePage(view.generation, true);
-    }
-    if (view.episodes_failed) _ = dvui.label(@src(), "Showing saved episodes. Reconnecting…", .{}, .{ .color_text = cc.wrap(theme.colors.text_secondary) });
 
     if (view.episode_selection != scroll_selection or view.episode_offset != scroll_offset) {
         episode_scroll = .{};
         scroll_selection = view.episode_selection;
         scroll_offset = view.episode_offset;
     }
+    // The hero lives INSIDE the episode scroll so the whole page scrolls as
+    // one surface; the list's virtual window is offset by the hero's height.
     var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &episode_scroll }, .{
         .expand = .both,
-        .background = true,
-        .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
+        .background = false,
     });
     defer scroll.deinit();
 
-    const row_h = @max(60, @ceil(2 * media_card.titleFont().lineHeight() + media_card.metaFont().lineHeight() + 12));
-    const win = tmdb_pure.visibleRows(view.episode_count, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 4);
+    {
+        var head = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+        defer head.deinit();
+        renderShowHero(view, compact, episodeProgress(view, 0, &lookup_budget));
+
+        if (view.episode_count < view.episode_total) {
+            var paging = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .expand = .horizontal,
+                .padding = .{ .x = theme.spacing.xl, .y = 0, .w = theme.spacing.xl, .h = theme.spacing.sm },
+            });
+            defer paging.deinit();
+            if (view.episode_offset > 0 and components.actionButton(@src(), "Previous episodes", .secondary, 52101))
+                podcasts.changeEpisodePage(view.generation, false);
+            _ = dvui.label(@src(), "{d}–{d} of {d} published episodes", .{ view.episode_offset + 1, view.episode_offset + view.episode_count, view.episode_total }, .{
+                .color_text = cc.wrap(theme.colors.text_secondary),
+                .gravity_y = 0.5,
+                .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
+            });
+            if (view.episode_offset + view.episode_count < view.episode_total and components.actionButton(@src(), "Next episodes", .secondary, 52102))
+                podcasts.changeEpisodePage(view.generation, true);
+        }
+        if (view.episodes_failed) _ = dvui.label(@src(), "Showing saved episodes. Reconnecting…", .{}, .{
+            .color_text = cc.wrap(theme.colors.text_secondary),
+            .padding = .{ .x = theme.spacing.xl, .y = 0, .w = theme.spacing.xl, .h = theme.spacing.sm },
+        });
+        components.sectionHeader("Episodes");
+        hero_h = head.data().rect.h;
+    }
+
+    const row_h = episode_pure.rowHeight(media_card.titleFont().lineHeight(), media_card.metaFont().lineHeight());
+    const win = tmdb_pure.visibleRows(view.episode_count, row_h, scroll.si.viewport.y - hero_h, scroll.si.viewport.h, 4);
     if (win.first > 0) {
         var sp = dvui.box(@src(), .{}, .{
             .id_extra = 69998,
@@ -298,36 +345,55 @@ fn renderEpisodes(view: *const Snapshot) void {
         const e = &view.episodes[i];
         var title_buf: [200]u8 = undefined;
         const title = safeUtf8Buf(e.title[0..e.title_len], &title_buf);
+        const progress = episodeProgress(view, i, &lookup_budget);
+        const played = if (progress) |p| p.played else false;
 
+        // Quiet row: no rest fill or hairline; hover lifts to bg_hover and
+        // reveals the play glyph. Played episodes dim to tertiary ink.
         var button: dvui.ButtonWidget = undefined;
         button.init(@src(), .{}, .{
             .id_extra = i + view.episode_offset,
             .label = .{ .text = title },
             .expand = .horizontal,
             .background = true,
-            .color_fill = cc.wrap(theme.colors.bg_surface),
+            .color_fill = cc.wrap(theme.transparent),
             .color_fill_hover = cc.wrap(theme.colors.bg_hover),
-            .color_fill_press = cc.wrap(theme.colors.bg_elevated),
-            .color_border = cc.wrap(theme.colors.border_subtle),
-            .border = .{ .h = 1 },
-            .corners = dvui.CornerRect.all(0),
-            .margin = dvui.Rect.all(0),
-            .padding = .{ .x = 14, .w = 14 },
-            .min_size_content = .{ .w = 0, .h = row_h - 1 },
-            .max_size_content = .{ .w = std.math.floatMax(f32), .h = row_h - 1 },
+            .color_fill_press = cc.wrap(theme.colors.bg_pressed),
+            .border = dvui.Rect.all(0),
+            .corners = dvui.CornerRect.all(theme.radius.sm),
+            .margin = .{ .x = theme.spacing.lg, .y = 0, .w = theme.spacing.lg, .h = 0 },
+            .padding = .{ .x = theme.spacing.sm, .y = theme.spacing.sm, .w = theme.spacing.md, .h = theme.spacing.sm },
+            .min_size_content = .{ .w = 0, .h = row_h - 2 * theme.spacing.sm },
+            .max_size_content = .{ .w = std.math.floatMax(f32), .h = row_h - 2 * theme.spacing.sm },
         });
         button.processEvents();
         button.drawBackground();
+        const hovered = button.hovered() or button.focused();
         {
             var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5 });
             defer row.deinit();
-            dvui.icon(@src(), "Play episode", icons.tvg.lucide.play, .{}, .{ .min_size_content = theme.iconSize(.md), .color_text = cc.wrap(theme.colors.accent), .gravity_y = 0.5 });
-            var col = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5, .margin = .{ .x = 12 } });
+            // Fixed glyph slot: play on hover, a check when played, else empty —
+            // the titles never shift as the pointer moves.
+            {
+                var slot = dvui.box(@src(), .{}, .{
+                    .min_size_content = theme.iconSize(.md),
+                    .max_size_content = .{ .w = theme.iconSize(.md).w, .h = theme.iconSize(.md).h },
+                    .gravity_y = 0.5,
+                });
+                defer slot.deinit();
+                if (hovered) {
+                    dvui.icon(@src(), "Play episode", icons.tvg.lucide.play, .{}, .{ .min_size_content = theme.iconSize(.md), .color_text = cc.wrap(theme.colors.text_primary), .gravity_y = 0.5 });
+                } else if (played) {
+                    dvui.icon(@src(), "Played", icons.tvg.lucide.check, .{}, .{ .min_size_content = theme.iconSize(.sm), .color_text = cc.wrap(theme.colors.text_tertiary), .gravity_x = 0.5, .gravity_y = 0.5 });
+                }
+            }
+            var col = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5, .margin = .{ .x = theme.spacing.md } });
             defer col.deinit();
             const font = theme.mediaTitleFont(title, media_card.titleFont());
             var wrapped: [420]u8 = undefined;
-            const shown = components.twoLineTitle(title, font, @max(1, col.data().contentRect().w), &wrapped);
-            dvui.labelNoFmt(@src(), shown, .{}, .{ .font = font, .expand = .horizontal, .color_text = cc.wrap(theme.colors.text_primary), .padding = dvui.Rect.all(0) });
+            const col_w = @max(1, col.data().contentRect().w);
+            const shown = components.twoLineTitle(title, font, col_w, &wrapped);
+            dvui.labelNoFmt(@src(), shown, .{}, .{ .font = font, .expand = .horizontal, .color_text = cc.wrap(if (played) theme.colors.text_tertiary else theme.colors.text_primary), .padding = dvui.Rect.all(0) });
             var duration_buf: [32]u8 = undefined;
             var date_buf: [40]u8 = undefined;
             const date = pure.displayDate(safeUtf8Buf(e.date[0..e.date_len], &date_buf));
@@ -336,10 +402,31 @@ fn renderEpisodes(view: *const Snapshot) void {
                 _ = dvui.label(@src(), "{s}{s}{s}", .{ date, if (date.len > 0 and duration.len > 0) "  ·  " else "", duration }, .{
                     .font = media_card.metaFont(),
                     .expand = .horizontal,
-                    .color_text = cc.wrap(theme.colors.text_secondary),
-                    .padding = .{ .y = 2 },
+                    .color_text = cc.wrap(if (played) theme.colors.text_tertiary else theme.colors.text_secondary),
+                    .padding = .{ .y = theme.spacing.xxs },
                 });
             }
+            // In progress: 3px accent bar on a quiet track (rule 3).
+            if (progress) |p| if (!p.played) {
+                var track = dvui.box(@src(), .{}, .{
+                    .expand = .horizontal,
+                    .background = true,
+                    .color_fill = cc.wrap(theme.colors.border_subtle),
+                    .corners = dvui.CornerRect.all(theme.radius.pill),
+                    .min_size_content = .{ .w = 0, .h = episode_pure.progress_track_h },
+                    .max_size_content = .{ .w = std.math.floatMax(f32), .h = episode_pure.progress_track_h },
+                    .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = 0 },
+                });
+                defer track.deinit();
+                var fill = dvui.box(@src(), .{}, .{
+                    .background = true,
+                    .color_fill = cc.wrap(theme.colors.accent),
+                    .corners = dvui.CornerRect.all(theme.radius.pill),
+                    .min_size_content = .{ .w = col_w * p.fraction, .h = episode_pure.progress_track_h },
+                    .max_size_content = .{ .w = col_w * p.fraction, .h = episode_pure.progress_track_h },
+                });
+                fill.deinit();
+            };
         }
         button.drawFocus();
         const clicked = button.clicked();
@@ -353,5 +440,74 @@ fn renderEpisodes(view: *const Snapshot) void {
             .min_size_content = .{ .w = 1, .h = row_h * @as(f32, @floatFromInt(view.episode_count - win.last)) },
         });
         sp.deinit();
+    }
+    // Lazily resolved progress: come back for rows the budget skipped.
+    for (win.first..win.last) |i| {
+        if (i < progress_cache.len and progress_cache[i] == PROGRESS_UNKNOWN) {
+            dvui.refresh(null, @src(), null);
+            break;
+        }
+    }
+}
+
+/// Height of the hero + paging block above the list (previous frame), so the
+/// virtual row window lines up with the scrolled position.
+var hero_h: f32 = 0;
+
+/// Show hero (premium pass, rule 1): square cover (radius.lg, elevation.md),
+/// heroTitle, a quiet meta line, and ONE primary heroButton.
+fn renderShowHero(view: *const Snapshot, compact: bool, latest: ?episode_pure.Progress) void {
+    var title_buf: [160]u8 = undefined;
+    const title = safeUtf8Buf(view.selected_name[0..view.selected_name_len], &title_buf);
+    // Publisher from the grid record the show was opened from (when it is
+    // still the same show — a later search may have replaced the results).
+    var artist_buf: [96]u8 = undefined;
+    const artist: []const u8 = if (view.selected_idx) |idx| blk: {
+        if (idx >= view.result_count) break :blk "";
+        const p = &view.results[idx];
+        if (!std.mem.eql(u8, p.name[0..@min(p.name_len, p.name.len)], view.selected_name[0..view.selected_name_len])) break :blk "";
+        break :blk safeUtf8Buf(p.artist[0..@min(p.artist_len, p.artist.len)], &artist_buf);
+    } else "";
+    var count_buf: [32]u8 = undefined;
+    const count: []const u8 = if (view.episode_total > 0)
+        std.fmt.bufPrint(&count_buf, "{d} episode{s}", .{ view.episode_total, if (view.episode_total == 1) "" else "s" }) catch ""
+    else
+        "";
+    var date_buf: [40]u8 = undefined;
+    const latest_date: []const u8 = if (view.episode_count > 0 and view.episode_offset == 0)
+        pure.displayDate(safeUtf8Buf(view.episodes[0].date[0..view.episodes[0].date_len], &date_buf))
+    else
+        "";
+
+    const art: f32 = if (compact) 96 else 132;
+    var hero = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .expand = .horizontal,
+        .padding = .{ .x = theme.spacing.xl, .y = theme.spacing.md, .w = theme.spacing.xl, .h = theme.spacing.xl },
+    });
+    defer hero.deinit();
+    {
+        var frame = dvui.box(@src(), .{}, .{
+            .min_size_content = .{ .w = art, .h = art },
+            .max_size_content = .{ .w = art, .h = art },
+            .background = true,
+            .color_fill = cc.wrap(theme.colors.bg_surface),
+            .corners = dvui.CornerRect.all(theme.radius.lg),
+            .box_shadow = theme.elevation.md(),
+            .margin = .{ .x = 0, .y = 0, .w = theme.spacing.xl, .h = 0 },
+        });
+        defer frame.deinit();
+        if (view.selected_idx) |idx| {
+            if (idx < pod_posters.len) components.galleryCoverArt(@src(), 51001, &pod_posters[idx], view.selected_artwork[0..view.selected_artwork_len], icons.tvg.lucide.podcast, theme.radius.lg, art, art);
+        }
+    }
+    var info = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5 });
+    defer info.deinit();
+    components.heroTitle(@src(), title, compact);
+    components.metaLine(@src(), &.{ artist, count, latest_date });
+    if (view.episode_count > 0 and view.episode_offset == 0) {
+        var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .margin = .{ .x = 0, .y = theme.spacing.lg, .w = 0, .h = 0 } });
+        defer actions.deinit();
+        if (components.heroButton(@src(), icons.tvg.lucide.play, episode_pure.heroPlayLabel(latest), .primary, 51010))
+            _ = podcasts.playEpisodeAtGeneration(0, view.generation);
     }
 }

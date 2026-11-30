@@ -93,7 +93,7 @@ fn renderPhoneQr() void {
     const qr = @import("../../core/qr_pure.zig");
     const note_opts = dvui.Options{
         .color_text = @import("../color_compat.zig").wrap(theme.colors.text_secondary),
-        .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = 6 },
+        .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.sm },
     };
 
     if (remote.bind_mode != .lan) {
@@ -143,7 +143,7 @@ fn renderPhoneQr() void {
     if (remote_url.webUiLanUrl(ip, remote.port, &plain_buf)) |plain| {
         _ = dvui.label(@src(), "{s}", .{plain}, .{
             .color_text = @import("../color_compat.zig").wrap(theme.colors.text_primary),
-            .margin = .{ .x = 0, .y = 0, .w = 0, .h = 6 },
+            .margin = .{ .x = 0, .y = 0, .w = 0, .h = theme.spacing.sm },
         });
     }
 }
@@ -161,7 +161,7 @@ fn renderAgentAccess() void {
 
     _ = dvui.label(@src(), "Let coding agents search, play and manage downloads through Opal. Agents connect with the opal-mcp program; it only talks to this machine unless the Web UI is shared on your network.", .{}, .{
         .color_text = @import("../color_compat.zig").wrap(theme.colors.text_secondary),
-        .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = 6 },
+        .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.sm },
     });
 
     const before = state.app.web_remote_enabled;
@@ -251,7 +251,7 @@ fn renderAgentAccess() void {
 
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .expand = .horizontal,
-        .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = 6 },
+        .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = theme.spacing.sm },
     });
     defer row.deinit();
     var text_buf: [768]u8 = undefined;
@@ -281,7 +281,7 @@ fn renderAgentAccess() void {
         });
         var launch_row = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .expand = .horizontal,
-            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = 6 },
+            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.sm },
         });
         defer launch_row.deinit();
         const launcher = @import("../../services/agent_launch.zig");
@@ -299,7 +299,7 @@ fn renderAgentAccess() void {
     if (setup.auditLogPath(&audit_buf, paths.configDir(&cfg_buf))) |audit| {
         _ = dvui.label(@src(), "Every agent call is logged to {s}", .{audit}, .{
             .color_text = @import("../color_compat.zig").wrap(theme.colors.text_secondary),
-            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = 6 },
+            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.sm },
         });
         if (components.actionButton(@src(), "Copy log path", .secondary, 9304)) {
             dvui.clipboardTextSet(audit);
@@ -326,12 +326,12 @@ fn renderBrowserLink() void {
     components.sectionHeader("Browser");
     _ = dvui.label(@src(), "Pair your own browser with the Opal Connect extension. It finds the real stream behind a page and plays it here with the right Referer. A paired browser can only send streams to Opal; it cannot change settings, downloads or sources.", .{}, .{
         .color_text = @import("../color_compat.zig").wrap(theme.colors.text_secondary),
-        .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = 6 },
+        .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.sm },
     });
     if (!state.app.web_remote_enabled) {
         _ = dvui.label(@src(), "The extension reaches Opal through its local API: turn on \"Allow coding agents\" above first.", .{}, .{
             .color_text = @import("../color_compat.zig").wrap(theme.colors.warning),
-            .margin = .{ .x = 0, .y = 0, .w = 0, .h = 6 },
+            .margin = .{ .x = 0, .y = 0, .w = 0, .h = theme.spacing.sm },
         });
     }
 
@@ -350,14 +350,14 @@ fn renderBrowserLink() void {
         });
         _ = dvui.label(@src(), "Enter this code in the extension's setup page. Expires in {d}:{d:0>2}. Five wrong tries cancel it.", .{ @as(u32, @intCast(@divTrunc(view.remaining, 60))), @as(u32, @intCast(@mod(view.remaining, 60))) }, .{
             .color_text = @import("../color_compat.zig").wrap(theme.colors.text_secondary),
-            .margin = .{ .x = 0, .y = 0, .w = 0, .h = 6 },
+            .margin = .{ .x = 0, .y = 0, .w = 0, .h = theme.spacing.sm },
         });
     }
 
     {
         var prow = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .expand = .horizontal,
-            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = 6 },
+            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.sm },
         });
         defer prow.deinit();
         if (components.actionButton(@src(), if (view.active) "New code" else "Pair a browser", .primary, 9330)) {
@@ -466,7 +466,7 @@ pub fn renderWebUiTab() void {
         if (state.app.web_remote_enabled) {
             var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .expand = .horizontal,
-                .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = 6 },
+                .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = theme.spacing.sm },
             });
             defer row.deinit();
             if (components.actionButton(@src(), "Open in Browser", .primary, 9001)) {
@@ -506,7 +506,7 @@ pub fn renderWebUiTab() void {
             }) catch "");
         _ = dvui.label(@src(), "{s}", .{status}, .{
             .color_text = @import("../color_compat.zig").wrap(theme.colors.text_secondary),
-            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = 6 },
+            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.sm },
         });
 
         // Prefill with the existing account. An empty field made "Set Password"
@@ -523,7 +523,7 @@ pub fn renderWebUiTab() void {
 
         var brow = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .expand = .horizontal,
-            .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = 6 },
+            .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = theme.spacing.sm },
         });
         defer brow.deinit();
 
@@ -601,19 +601,19 @@ pub fn renderWebUiTab() void {
     {
         _ = dvui.label(@src(), "For the browser extension and automation. Rotating it breaks anything still using the old token.", .{}, .{
             .color_text = @import("../color_compat.zig").wrap(theme.colors.text_secondary),
-            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = 6 },
+            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.sm },
         });
         var mask_buf: [64]u8 = undefined;
         const tok = remote.tokenHex();
         const shown = if (webui_token_revealed) tok else access.maskToken(tok, &mask_buf);
         _ = dvui.label(@src(), "{s}", .{if (shown.len > 0) shown else "unavailable"}, .{
             .color_text = @import("../color_compat.zig").wrap(theme.colors.text_primary),
-            .margin = .{ .x = 0, .y = 0, .w = 0, .h = 6 },
+            .margin = .{ .x = 0, .y = 0, .w = 0, .h = theme.spacing.sm },
         });
 
         var trow = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .expand = .horizontal,
-            .margin = .{ .x = 0, .y = 0, .w = 0, .h = 6 },
+            .margin = .{ .x = 0, .y = 0, .w = 0, .h = theme.spacing.sm },
         });
         defer trow.deinit();
         if (components.actionButton(@src(), if (webui_token_revealed) "Hide" else "Show", .secondary, 9005)) {
@@ -648,7 +648,7 @@ pub fn renderWebUiTab() void {
         else
             "This machine only — 127.0.0.1, not reachable from the network."}, .{
             .color_text = @import("../color_compat.zig").wrap(if (lan) theme.colors.warning else theme.colors.text_secondary),
-            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = 6 },
+            .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.sm },
         });
 
         // components.segment, not two hand-rolled buttons: this is a

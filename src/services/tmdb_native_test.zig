@@ -70,6 +70,7 @@ fn draw() !void {
         }
         const header_texture = try dvui.Texture.fromImageSource(.{ .pixels = .{ .rgba = &header_pixels, .width = 40, .height = 60, .interpolation = .linear } });
         @import("../ui/anime_images.zig").seedForTest("https://fixture.test/show.jpg", header_texture);
+        @import("../ui/anime_images.zig").seedTintForTest("https://fixture.test/show.jpg", .{ .r = 96, .g = 128, .b = 200 });
         for (state.app.tmdb.tv_episodes, 0..) |*ep, i| {
             if (i == 2 or i == 5) continue; // Missing art and undated episode.
             var pixels: [160 * 90 * 4]u8 = undefined;

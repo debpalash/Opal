@@ -58,7 +58,7 @@ pub fn renderLiveTvTab() void {
             .color_text = @import("../color_compat.zig").wrap(theme.colors.text_on_accent),
             .border = dvui.Rect.all(0),
             .corners = theme.dims.rad_sm,
-            .padding = .{ .x = theme.spacing.md, .y = 5, .w = theme.spacing.md, .h = 5 },
+            .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.xs },
             .gravity_y = 0.5,
         })) {
             iptv.refreshAllSources(true);
@@ -137,7 +137,7 @@ pub fn renderLiveTvTab() void {
             .color_text = @import("../color_compat.zig").wrap(if (installed) theme.colors.text_on_accent else theme.colors.text_secondary),
             .border = dvui.Rect.all(0),
             .corners = theme.dims.rad_sm,
-            .padding = .{ .x = 14, .y = 5, .w = 14, .h = 5 },
+            .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.xs },
             .gravity_y = 0.5,
         })) {
             if (installed) {
@@ -171,7 +171,7 @@ pub fn renderLiveTvTab() void {
                 .expand = .horizontal,
                 .color_text = @import("../color_compat.zig").wrap(theme.colors.text_secondary),
             });
-            if (dvui.button(@src(), "Edit", .{}, .{ .id_extra = 440 + slot, .color_fill = @import("../color_compat.zig").wrap(theme.colors.bg_elevated) })) {
+            if (components.actionButton(@src(), "Edit", .secondary, 440 + slot)) {
                 @memset(&livetv_name_buf, 0);
                 @memset(&livetv_url_buf, 0);
                 @memcpy(livetv_name_buf[0..@min(saved_name.len, livetv_name_buf.len - 1)], saved_name[0..@min(saved_name.len, livetv_name_buf.len - 1)]);
@@ -180,7 +180,7 @@ pub fn renderLiveTvTab() void {
                 livetv_edit_slot = slot;
                 livetv_migrate_legacy = false;
             }
-            if (dvui.button(@src(), "Remove", .{}, .{ .id_extra = 460 + slot, .color_fill = @import("../color_compat.zig").wrap(theme.colors.bg_elevated), .color_text = @import("../color_compat.zig").wrap(theme.colors.danger) })) {
+            if (components.actionButton(@src(), "Remove", .danger, 460 + slot)) {
                 _ = iptv.removeCustomSource(slot);
                 if (livetv_edit_slot == slot) livetv_edit_slot = null;
                 state.showToast("Removed custom playlist");
@@ -228,9 +228,8 @@ pub fn renderLiveTvTab() void {
             source_config_checked = true;
             if (!livetv_url_prefilled) livetv_adult = false;
         }
-        _ = dvui.checkbox(@src(), &livetv_adult, "Adult (18+) playlist — hidden unless NSFW filter is off", .{
-            .id_extra = 305,
-        });
+        // Themed on/off row (a bare dvui.checkbox paints dvui's palette).
+        components.toggleRow(@src(), "Adult (18+) playlist", "Hidden unless the NSFW filter is off", &livetv_adult);
 
         var btn_row = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .id_extra = 301,
@@ -245,7 +244,7 @@ pub fn renderLiveTvTab() void {
             .color_text = @import("../color_compat.zig").wrap(theme.colors.text_on_accent),
             .border = dvui.Rect.all(0),
             .corners = theme.dims.rad_sm,
-            .padding = .{ .x = theme.spacing.md, .y = 5, .w = theme.spacing.md, .h = 5 },
+            .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.xs },
         })) {
             const raw = livetv_url_buf[0 .. std.mem.indexOfScalar(u8, &livetv_url_buf, 0) orelse livetv_url_buf.len];
             const trimmed = std.mem.trim(u8, raw, " \t\r\n");
@@ -269,7 +268,7 @@ pub fn renderLiveTvTab() void {
             .color_text = @import("../color_compat.zig").wrap(theme.colors.text_secondary),
             .border = dvui.Rect.all(0),
             .corners = theme.dims.rad_sm,
-            .padding = .{ .x = theme.spacing.md, .y = 5, .w = theme.spacing.md, .h = 5 },
+            .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.xs },
             .margin = .{ .x = theme.spacing.sm, .y = 0, .w = 0, .h = 0 },
         })) {
             @memset(&livetv_url_buf, 0);

@@ -53,6 +53,12 @@ pub fn renderGeneralTab() void {
         }
     }
 
+    if (comptime @import("builtin").os.tag == .macos) {
+        const before = state.app.unified_titlebar;
+        components.toggleRow(@src(), "Unified title bar (experimental)", "Put Opal's top bar inside the macOS title bar. Takes effect after restart", &state.app.unified_titlebar);
+        if (state.app.unified_titlebar != before) state.markConfigDirty();
+    }
+
     settingRow("Grid Layout", 11, @src());
     {
         const modes = [_]state.GridMode{ .auto, .cols_1, .cols_2, .cols_3, .cols_4 };

@@ -84,7 +84,8 @@ pub fn render() void {
 
     const live_w = @import("../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale);
     const live_h = @import("../core/scale_pure.zig").layoutUnits(dvui.windowRect().h, state.app.ui_scale);
-    const page_pad: f32 = if (live_w < 600) 8 else 12;
+    // Rhythm (premium pass): page gutter spacing.xl, tighter on phones.
+    const page_pad: f32 = if (live_w < 600) theme.spacing.sm else theme.spacing.xl;
     var col = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
         .padding = .{ .x = page_pad, .y = 0, .w = page_pad, .h = theme.spacing.xl },
@@ -217,22 +218,8 @@ pub fn renderComingUpRail(card_w: f32) bool {
 
     // Section header (icon + title) — same grammar as posterStrip's.
     {
-        var hdr = dvui.box(@src(), .{ .dir = .horizontal }, .{
-            .expand = .horizontal,
-            .padding = .{ .x = theme.spacing.xs, .y = theme.spacing.sm, .w = theme.spacing.xs, .h = theme.spacing.xs },
-        });
-        defer hdr.deinit();
-        dvui.icon(@src(), "comingup", icons.tvg.lucide.@"calendar-clock", .{}, .{
-            .color_text = @import("color_compat.zig").wrap(theme.colors.accent),
-            .min_size_content = theme.iconSize(.md),
-            .gravity_y = 0.5,
-            .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
-        });
-        _ = dvui.label(@src(), "Coming up", .{}, .{
-            .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
-            .font = dvui.themeGet().font_heading.withSize(17),
-            .gravity_y = 0.5,
-        });
+        const hdr = railHeader("Coming up", icons.tvg.lucide.@"calendar-clock", 47990);
+        hdr.deinit();
     }
 
     const footer: media_card.Footer = .{ .title_lines = 1, .meta_lines = 1 };
@@ -327,22 +314,8 @@ fn renderPicksRail(card_w: f32) bool {
     const action_h: f32 = 30;
 
     {
-        var hdr = dvui.box(@src(), .{ .dir = .horizontal }, .{
-            .expand = .horizontal,
-            .padding = .{ .x = theme.spacing.xs, .y = theme.spacing.sm, .w = theme.spacing.xs, .h = theme.spacing.xs },
-        });
-        defer hdr.deinit();
-        dvui.icon(@src(), "picks", icons.tvg.lucide.sparkles, .{}, .{
-            .color_text = @import("color_compat.zig").wrap(theme.colors.accent),
-            .min_size_content = theme.iconSize(.sm),
-            .gravity_y = 0.5,
-            .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
-        });
-        _ = dvui.label(@src(), "Picked for you", .{}, .{
-            .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
-            .font = dvui.themeGet().font_heading,
-            .gravity_y = 0.5,
-        });
+        const hdr = railHeader("Picked for you", icons.tvg.lucide.sparkles, 47991);
+        hdr.deinit();
     }
 
     const strip_h = poster_h + tmdb.posterShelfChrome() + reason_h + action_h;
@@ -397,10 +370,10 @@ fn renderPicksRail(card_w: f32) bool {
                 .max_size_content = .{ .w = card_w, .h = action_h },
             });
             defer acts.deinit();
-            const small = dvui.themeGet().font_body.withSize(theme.font_size.small);
-            const pad: dvui.Rect = .{ .x = 6, .y = 3, .w = 6, .h = 3 };
-            if (dvui.button(@src(), "Details", .{}, .{ .id_extra = 48300 + i, .font = small, .padding = pad, .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated), .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary) })) tmdb.openOrSearch(&items[i]);
-            if (dvui.button(@src(), "Dismiss", .{}, .{ .id_extra = 48400 + i, .font = small, .padding = pad, .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated), .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary) })) dismissed = i;
+            // Themed components (CLAUDE.md theming rule): Details is the
+            // card's one text action; Dismiss is a quiet icon (tooltip label).
+            if (components.actionButton(@src(), "Details", .secondary, 48300 + i)) tmdb.openOrSearch(&items[i]);
+            if (components.iconButton(@src(), icons.tvg.lucide.x, "Dismiss", false)) dismissed = i;
         }
         tmdb.renderPosterCard(&items[i], i, card_w, poster_h);
     }
@@ -442,7 +415,7 @@ fn renderHero() void {
 
     _ = dvui.label(@src(), "Home", .{}, .{
         .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
-        .font = dvui.themeGet().font_title.withSize(if (tall) 30 else if (compact) 23 else 27),
+        .font = dvui.themeGet().font_title.withSize(if (tall) theme.font_size.hero else theme.font_size.display),
         .gravity_y = 0.5,
         .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
     });
@@ -464,8 +437,8 @@ fn renderHero() void {
         .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
     });
     _ = dvui.label(@src(), "{s}", .{clock.time}, .{
-        .color_text = @import("color_compat.zig").wrap(theme.colors.accent),
-        .font = dvui.themeGet().font_heading.withSize(if (compact) theme.font_size.small else 12),
+        .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
+        .font = dvui.themeGet().font_heading.withSize(if (compact) theme.font_size.small else theme.font_size.body),
         .gravity_y = 0.5,
     });
     // Wake an otherwise idle window so the minute remains current.
@@ -483,7 +456,7 @@ fn heroAction(label: []const u8, id: usize) bool {
         .color_fill = @import("color_compat.zig").wrap(transparent),
         .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
         .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary),
-        .font = dvui.themeGet().font_heading.withSize(12),
+        .font = dvui.themeGet().font_heading.withSize(theme.font_size.body),
         .border = dvui.Rect.all(0),
         .corners = dvui.CornerRect.all(theme.radius.sm),
         .padding = .{ .x = theme.spacing.sm, .y = theme.spacing.xs, .w = theme.spacing.sm, .h = theme.spacing.xs },
@@ -1095,25 +1068,8 @@ fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []co
 
     // Header (icon + label; no TMDB "See all").
     {
-        var hdr = dvui.box(@src(), .{ .dir = .horizontal }, .{
-            .id_extra = base_id,
-            .expand = .horizontal,
-            .padding = .{ .x = theme.spacing.xs, .y = theme.spacing.sm, .w = theme.spacing.xs, .h = theme.spacing.xs },
-        });
+        const hdr = railHeader(heading, heading_icon, base_id);
         defer hdr.deinit();
-        dvui.icon(@src(), heading, heading_icon, .{}, .{
-            .id_extra = base_id,
-            .color_text = @import("color_compat.zig").wrap(theme.colors.accent),
-            .min_size_content = theme.iconSize(.md),
-            .gravity_y = 0.5,
-            .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
-        });
-        _ = dvui.label(@src(), "{s}", .{heading}, .{
-            .id_extra = base_id,
-            .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
-            .font = dvui.themeGet().font_heading.withSize(17),
-            .gravity_y = 0.5,
-        });
         if (manage_continue) {
             var spacer = dvui.box(@src(), .{}, .{ .id_extra = base_id + 3, .expand = .horizontal });
             spacer.deinit();
@@ -1304,27 +1260,38 @@ fn uploadPrivacyBlur(slot: *LibSlot) void {
     slot.blur_tex = dvui.textureCreate(&blurred, .{ .width = blur_w, .height = blur_h, .format = .rgba_32, .interpolation = .linear, .wrap_u = .clamp, .wrap_v = .clamp }) catch null;
 }
 
-fn sectionHeader(title: []const u8, icon: []const u8, view: state.TmdbView, id: usize) void {
-    var hdr = dvui.box(@src(), .{ .dir = .horizontal }, .{
-        .id_extra = id + 6000,
+/// One rail-heading grammar for every Home shelf (premium pass): a quiet
+/// tertiary glyph + title-size primary heading. Accent is reserved for the
+/// primary action, selection and progress, so rail glyphs no longer wear it.
+/// The top padding carries the spacing.xxl section rhythm (the previous
+/// rail's bottom inset supplies the rest). Caller owns deinit, so trailing
+/// controls (See all, Restore, Clear) can join the same row.
+fn railHeader(title: []const u8, icon: []const u8, id: usize) *dvui.BoxWidget {
+    const hdr = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .id_extra = id,
         .expand = .horizontal,
-        .padding = .{ .x = theme.spacing.xs, .y = 2, .w = theme.spacing.xs, .h = 2 },
+        .padding = .{ .x = theme.spacing.xs, .y = theme.spacing.xl, .w = theme.spacing.xs, .h = theme.spacing.sm },
     });
-    defer hdr.deinit();
-
     dvui.icon(@src(), title, icon, .{}, .{
-        .id_extra = id + 6000,
-        .color_text = @import("color_compat.zig").wrap(theme.colors.accent),
+        .id_extra = id,
+        .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary),
         .min_size_content = theme.iconSize(.sm),
         .gravity_y = 0.5,
         .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
     });
     _ = dvui.label(@src(), "{s}", .{title}, .{
-        .id_extra = id + 6000,
+        .id_extra = id,
         .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
-        .font = dvui.themeGet().font_heading,
+        .font = dvui.themeGet().font_heading.withSize(theme.font_size.title).withWeight(.bold),
         .gravity_y = 0.5,
     });
+    return hdr;
+}
+
+fn sectionHeader(title: []const u8, icon: []const u8, view: state.TmdbView, id: usize) void {
+    const hdr = railHeader(title, icon, id + 6000);
+    defer hdr.deinit();
+
     {
         var sp = dvui.box(@src(), .{}, .{ .id_extra = id + 6000, .expand = .horizontal });
         sp.deinit();
@@ -1371,7 +1338,7 @@ fn renderEmptyState() void {
     defer box.deinit();
 
     dvui.icon(@src(), "empty", icons.tvg.lucide.clapperboard, .{}, .{
-        .color_text = @import("color_compat.zig").wrap(theme.colors.accent_dim),
+        .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary),
         .min_size_content = theme.iconSize(.hero),
         .gravity_x = 0.5,
     });

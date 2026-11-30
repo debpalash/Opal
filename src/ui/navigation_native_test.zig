@@ -191,5 +191,5 @@ fn runSeeded() !void {
         try std.testing.expectEqual(target.route, state.app.router.current);
         if (target.tab) |tab| try std.testing.expectEqual(tab, state.app.browse_source);
     }
-    std.debug.print("Seeded navigation: 108 keyboard selections across 27 destinations, no captures\n", .{});
+    std.log.info("Seeded navigation: 108 keyboard selections across 27 destinations, no captures", .{});
 }

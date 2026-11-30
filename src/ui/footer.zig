@@ -36,6 +36,12 @@ pub const PickerKind = enum(i32) { none = -1, chapter = 0, aspect = 1, audio = 2
 /// pub so input.zig's staged-Escape chain can peel an open picker popover
 /// (audio/sub/chapter/aspect/lang/playlist) before touching bigger surfaces.
 pub var open_picker: PickerKind = .none;
+/// Last frame's bar fit (and width) so the More menu lists only the transport
+/// controls the bar shed. Defaults show everything (mobile has no bar).
+var more_menu_bar_fit: footer_pure.BarLayout = footer_pure.barLayout(0);
+var more_menu_bar_pt: f32 = 0;
+/// More menu content height measured last frame — sizes the panel to fit.
+var more_menu_content_h: f32 = 1000;
 pub const MediaLayoutForTest = struct {
     menu_count: usize = 0,
     youtube_quality: dvui.Rect.Physical = .{},
@@ -62,8 +68,14 @@ pub var picker_anchor: [11]dvui.Rect.Natural = @as([11]dvui.Rect.Natural, @splat
 pub fn anchorFor(kind: PickerKind) dvui.Rect.Natural {
     const i = @backingInt(kind);
     if (i < 0 or i >= picker_anchor.len) return .{};
-    return picker_anchor[@intCast(i)];
+    const a = picker_anchor[@intCast(i)];
+    const r = footer_pure.anchorAboveScrub(.{ .x = a.x, .y = a.y, .w = a.w, .h = a.h }, scrub_row_top);
+    return .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
 }
+
+/// Top of the desktop scrub row (natural units), so drop-ups open above the
+/// clocks instead of covering the total-time label. Null until drawn.
+var scrub_row_top: ?f32 = null;
 
 fn recordAnchor(kind: PickerKind, r: dvui.Rect.Physical) void {
     const i = @backingInt(kind);
@@ -951,6 +963,7 @@ fn renderScrubber(
         .padding = .{ .x = theme.spacing.md, .y = 0, .w = theme.spacing.md, .h = 0 },
     });
     defer srow.deinit();
+    scrub_row_top = if (mobile_bar) null else srow.data().borderRectScale().r.toNatural().y;
 
     const safe_time = @max(0.0, if (std.math.isNan(time_pos)) 0.0 else time_pos);
     const safe_dur = @max(0.0, if (std.math.isNan(duration)) 0.0 else duration);
@@ -1406,6 +1419,7 @@ fn pickerChipAtGravity(
     kind: PickerKind,
     gravity_y: f32,
 ) bool {
+    const in_menu = gravity_y == 0;
     var btn = dvui.box(src, .{ .dir = .horizontal }, .{
         .id_extra = id_extra,
         .background = true,
@@ -1413,6 +1427,9 @@ fn pickerChipAtGravity(
         .corners = dvui.CornerRect.all(theme.radius.sm),
         .padding = .{ .x = 8, .y = 0, .w = 8, .h = 0 },
         .margin = .{ .x = 2, .y = 0, .w = 0, .h = 0 },
+        // Menu rows span the panel so hover fills line up instead of hugging
+        // each label at a different width.
+        .expand = if (in_menu) .horizontal else .none,
         .min_size_content = .{ .w = 0, .h = 30 },
         .max_size_content = .{ .w = std.math.floatMax(f32), .h = 30 },
         .gravity_y = gravity_y,
@@ -1867,6 +1884,8 @@ pub fn renderLiquidGlassOverlay() void {
             state.app.ui_scale,
         );
         const fit = footer_pure.barLayout(bar_pt);
+        more_menu_bar_fit = fit;
+        more_menu_bar_pt = bar_pt;
 
         var wd: dvui.WidgetData = undefined;
         const has_playlist = playback.playlist_count > 1 and fit.skip_buttons;
@@ -1977,6 +1996,50 @@ pub fn renderLiquidGlassOverlay() void {
             }
         }
 
+        if (has_playlist) {
+            if (playerButtonIcon(@src(), "skip-next", icons.tvg.lucide.@"skip-forward", .{}, .{}, .{
+                .data_out = &wd,
+                .color_fill = @import("color_compat.zig").wrap(playerControlFill(false)),
+                .color_fill_hover = @import("color_compat.zig").wrap(playerControlHover()),
+                .color_fill_press = @import("color_compat.zig").wrap(playerControlFill(true)),
+                .color_text = @import("color_compat.zig").wrap(if (playback.playlist_pos + 1 < playback.playlist_count) player_text else player_text_muted),
+                .border = dvui.Rect.all(0),
+                .corners = dvui.CornerRect.all(theme.radius.sm),
+                .gravity_y = 0.5,
+                .padding = .{ .x = 6, .y = 6, .w = 6, .h = 6 },
+                .min_size_content = .{ .w = 20, .h = 20 },
+                .max_size_content = .{ .w = 20, .h = 20 },
+            })) {
+                _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "playlist-next");
+            }
+            components.tip(@src(), wd, i18n.t(.player_next_track));
+        }
+
+        // ── Next episode ──
+        if (on_episode) {
+            const has_next = tv_lib.neighborEpisode(1) != null;
+            if (playerButtonIcon(@src(), "ep-next", icons.tvg.lucide.@"chevron-last", .{}, .{}, .{
+                .data_out = &wd,
+                .color_fill = @import("color_compat.zig").wrap(playerControlFill(false)),
+                .color_fill_hover = @import("color_compat.zig").wrap(playerControlHover()),
+                .color_fill_press = @import("color_compat.zig").wrap(playerControlFill(true)),
+                .color_text = @import("color_compat.zig").wrap(if (has_next) player_text else player_text_muted),
+                .border = dvui.Rect.all(0),
+                .corners = dvui.CornerRect.all(theme.radius.sm),
+                .gravity_y = 0.5,
+                .padding = .{ .x = 6, .y = 6, .w = 6, .h = 6 },
+                .min_size_content = .{ .w = 20, .h = 20 },
+                .max_size_content = .{ .w = 20, .h = 20 },
+            })) {
+                if (has_next) tv_lib.playNeighborEpisode(1);
+            }
+            // Greyed out rather than hidden when there's nothing next: a button
+            // that vanishes mid-show is more confusing than one that's dim.
+            components.tip(@src(), wd, if (has_next) i18n.t(.player_next_episode) else i18n.t(.player_no_next_episode));
+            // Babel: spoiler-safe "Previously on…" recap (first minutes only).
+            _ = @import("babel_ui.zig").recapButton();
+        }
+
         // Picture preset — cycles Auto → Standard → HDR → Cinema → TV Show →
         // Vivid. On the transport bar rather than buried in Settings because it
         // is a per-viewing choice (a film at night wants different handling from
@@ -2066,50 +2129,6 @@ pub fn renderLiquidGlassOverlay() void {
                 dvui.refresh(null, @src(), null);
             }
             components.tip(@src(), wd, if (is_fs) i18n.t(.player_exit_fullscreen) else i18n.t(.player_fullscreen));
-        }
-
-        if (has_playlist) {
-            if (playerButtonIcon(@src(), "skip-next", icons.tvg.lucide.@"skip-forward", .{}, .{}, .{
-                .data_out = &wd,
-                .color_fill = @import("color_compat.zig").wrap(playerControlFill(false)),
-                .color_fill_hover = @import("color_compat.zig").wrap(playerControlHover()),
-                .color_fill_press = @import("color_compat.zig").wrap(playerControlFill(true)),
-                .color_text = @import("color_compat.zig").wrap(if (playback.playlist_pos + 1 < playback.playlist_count) player_text else player_text_muted),
-                .border = dvui.Rect.all(0),
-                .corners = dvui.CornerRect.all(theme.radius.sm),
-                .gravity_y = 0.5,
-                .padding = .{ .x = 6, .y = 6, .w = 6, .h = 6 },
-                .min_size_content = .{ .w = 20, .h = 20 },
-                .max_size_content = .{ .w = 20, .h = 20 },
-            })) {
-                _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "playlist-next");
-            }
-            components.tip(@src(), wd, i18n.t(.player_next_track));
-        }
-
-        // ── Next episode ──
-        if (on_episode) {
-            const has_next = tv_lib.neighborEpisode(1) != null;
-            if (playerButtonIcon(@src(), "ep-next", icons.tvg.lucide.@"chevron-last", .{}, .{}, .{
-                .data_out = &wd,
-                .color_fill = @import("color_compat.zig").wrap(playerControlFill(false)),
-                .color_fill_hover = @import("color_compat.zig").wrap(playerControlHover()),
-                .color_fill_press = @import("color_compat.zig").wrap(playerControlFill(true)),
-                .color_text = @import("color_compat.zig").wrap(if (has_next) player_text else player_text_muted),
-                .border = dvui.Rect.all(0),
-                .corners = dvui.CornerRect.all(theme.radius.sm),
-                .gravity_y = 0.5,
-                .padding = .{ .x = 6, .y = 6, .w = 6, .h = 6 },
-                .min_size_content = .{ .w = 20, .h = 20 },
-                .max_size_content = .{ .w = 20, .h = 20 },
-            })) {
-                if (has_next) tv_lib.playNeighborEpisode(1);
-            }
-            // Greyed out rather than hidden when there's nothing next: a button
-            // that vanishes mid-show is more confusing than one that's dim.
-            components.tip(@src(), wd, if (has_next) i18n.t(.player_next_episode) else i18n.t(.player_no_next_episode));
-            // Babel: spoiler-safe "Previously on…" recap (first minutes only).
-            _ = @import("babel_ui.zig").recapButton();
         }
 
         // The manual "Skip intro / Skip credits / Next episode" button lives
@@ -2362,11 +2381,13 @@ pub fn renderLiquidGlassOverlay() void {
             media_layout_for_test.youtube_quality = .{};
         }
         var open = true;
-        var fw = pickers.beginDropUp(@src(), .more, 330, 420, &open);
+        var fw = pickers.beginDropUp(@src(), .more, 300, footer_pure.moreMenuHeight(more_menu_content_h), &open);
         defer fw.deinit();
         pickers.dropUpTitle(@src(), icons.tvg.lucide.settings, "Playback options");
         var options_scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
         defer options_scroll.deinit();
+        // Content size from the previous layout pass; next frame fits to it.
+        more_menu_content_h = options_scroll.si.virtual_size.h;
         const tv_lib = @import("../services/tv_library.zig");
         if (tv_lib.playingEpisode()) {
             if (pickerMenuChip(@src(), 717, icons.tvg.lucide.@"chevron-first", "Previous episode", tv_lib.neighborEpisode(-1) != null, "Previous episode", .none)) {
@@ -2376,7 +2397,7 @@ pub fn renderLiquidGlassOverlay() void {
                 if (tv_lib.neighborEpisode(1) != null) tv_lib.playNeighborEpisode(1);
             }
         }
-        if (playback.playlist_count > 1) {
+        if (playback.playlist_count > 1 and !more_menu_bar_fit.skip_buttons) {
             if (pickerMenuChip(@src(), 719, icons.tvg.lucide.@"skip-back", "Previous track", playback.playlist_pos > 0, "Previous track", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "playlist-prev");
             if (pickerMenuChip(@src(), 720, icons.tvg.lucide.@"skip-forward", "Next track", playback.playlist_pos + 1 < playback.playlist_count, "Next track", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "playlist-next");
         }
@@ -2390,7 +2411,10 @@ pub fn renderLiquidGlassOverlay() void {
                 closePickers();
             }
         }
-        if (pickerMenuChip(@src(), 713, icons.tvg.lucide.@"maximize-2", "Fullscreen", false, "Toggle fullscreen", .none)) {
+        // Fullscreen, picture and ±10s duplicate bar buttons; list them only
+        // once the bar has shed them (barLayout.skip_buttons).
+        const shed = !more_menu_bar_fit.skip_buttons;
+        if (more_menu_bar_pt < 540 and pickerMenuChip(@src(), 713, icons.tvg.lucide.@"maximize-2", "Fullscreen", false, "Toggle fullscreen", .none)) {
             if (state.app.fullscreen_player_idx != null) state.app.fullscreen_player_idx = null else state.app.fullscreen_player_idx = state.app.active_player_idx;
             closePickers();
         }
@@ -2398,13 +2422,13 @@ pub fn renderLiquidGlassOverlay() void {
         const current_picture = av_pure.picturePresetFromInt(state.app.picture_preset);
         var picture_label_buf: [64]u8 = undefined;
         const picture_label = std.fmt.bufPrint(&picture_label_buf, "Picture: {s}", .{av_pure.pictureLabel(current_picture)}) catch "Picture preset";
-        if (pickerMenuChip(@src(), 714, icons.tvg.lucide.sparkles, picture_label, current_picture != .auto, "Cycle picture preset", .none)) {
+        if (shed and pickerMenuChip(@src(), 714, icons.tvg.lucide.sparkles, picture_label, current_picture != .auto, "Cycle picture preset", .none)) {
             state.app.picture_preset = (state.app.picture_preset + 1) % 6;
             for (state.app.players.items) |p| player.applyPicturePreset(p);
             state.markConfigDirty();
         }
-        if (pickerMenuChip(@src(), 715, icons.tvg.lucide.rewind, "Back 10 seconds", false, "Seek back", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek -10");
-        if (pickerMenuChip(@src(), 716, icons.tvg.lucide.@"fast-forward", "Forward 10 seconds", false, "Seek forward", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek 10");
+        if (shed and pickerMenuChip(@src(), 715, icons.tvg.lucide.rewind, "Back 10 seconds", false, "Seek back", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek -10");
+        if (shed and pickerMenuChip(@src(), 716, icons.tvg.lucide.@"fast-forward", "Forward 10 seconds", false, "Seek forward", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek 10");
         // Continuum: "Continue on…" each paired device (Settings > Device sync).
         {
             const handoff = @import("../services/handoff.zig");
@@ -2434,7 +2458,10 @@ pub fn renderLiquidGlassOverlay() void {
         {
             const ar_text = currentAspectChipText(active_p.mpv_ctx);
             const ar_active = !std.mem.eql(u8, ar_text, "Auto");
-            if (pickerMenuChip(@src(), 700, icons.tvg.lucide.ratio, ar_text, ar_active, "Framing & aspect", .aspect)) {
+            // A bare "Auto" beside "Picture: Auto" was ambiguous — name it.
+            var ar_buf: [48]u8 = undefined;
+            const ar_label = std.fmt.bufPrint(&ar_buf, "Aspect: {s}", .{ar_text}) catch ar_text;
+            if (pickerMenuChip(@src(), 700, icons.tvg.lucide.ratio, ar_label, ar_active, "Framing & aspect", .aspect)) {
                 togglePicker(.aspect);
             }
         }
