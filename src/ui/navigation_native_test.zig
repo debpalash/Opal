@@ -11,7 +11,7 @@ const builtin = @import("builtin");
 /// Back/Forward are bound to the platform "ctrl/cmd" keybind: Cmd on macOS,
 /// Ctrl elsewhere. Sending Cmd on Linux/Windows is not the shortcut there.
 const history_mod: dvui.enums.Mod = if (builtin.os.tag == .macos) .lcommand else .lcontrol;
-const Case = enum { open_control, open_command, close_shortcut, escape, downloads, movies, arrows, no_results, reopen, back, forward };
+const Case = enum { open_control, open_command, close_shortcut, escape, downloads, movies, arrows, media_search, reopen, back, forward };
 var current: Case = .open_control;
 var frame: usize = 0;
 var background_id: ?dvui.Id = null;
@@ -56,7 +56,7 @@ fn draw() !void {
             .downloads => _ = try dvui.currentWindow().addEventText(.{ .text = "downloads" }),
             .movies => _ = try dvui.currentWindow().addEventText(.{ .text = "movies" }),
             .arrows => try key(.down, .none),
-            .no_results => _ = try dvui.currentWindow().addEventText(.{ .text = "zzzz-no-command" }),
+            .media_search => _ = try dvui.currentWindow().addEventText(.{ .text = "The Social Reckoning" }),
             .reopen => _ = try dvui.currentWindow().addEventText(.{ .text = "downloads" }),
             .back => {
                 dvui.focusWidget(background_id, null, null);
@@ -69,7 +69,7 @@ fn draw() !void {
         }
     }
     if (frame == 3) switch (current) {
-        .downloads, .movies, .arrows, .no_results => try key(.enter, .none),
+        .downloads, .movies, .arrows, .media_search => try key(.enter, .none),
         .reopen => try key(.escape, .none),
         else => {},
     };
@@ -107,9 +107,10 @@ fn draw() !void {
             try std.testing.expectEqual(.TMDB, state.app.browse_source);
         },
         .arrows => if (frame >= 4) try std.testing.expectEqual(.agents, state.app.router.current),
-        .no_results => if (frame >= 4) {
-            try std.testing.expectEqual(.home, state.app.router.current);
-            try std.testing.expect(state.app.command_palette_open);
+        .media_search => if (frame >= 4) {
+            try std.testing.expectEqual(.search, state.app.router.current);
+            try std.testing.expect(!state.app.command_palette_open);
+            try std.testing.expectEqualStrings("The Social Reckoning", std.mem.sliceTo(&state.app.magnet_buf, 0));
         },
         .reopen => if (frame >= 6) try std.testing.expectEqual(.home, state.app.router.current),
         .back => try std.testing.expectEqual(.downloads, state.app.router.current),

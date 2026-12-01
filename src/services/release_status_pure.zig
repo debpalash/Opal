@@ -16,10 +16,6 @@ pub const Dates = struct {
 
 pub const Status = enum { unknown, upcoming, in_theaters, digital };
 
-/// When no digital date is announced, studios have typically moved films to
-/// digital (PVOD) about this long after theatrical release.
-pub const typical_digital_window_days: Day = 45;
-
 /// Days from civil (Howard Hinnant's algorithm).
 pub fn dayFromCivil(y_in: i32, m: u8, d: u8) Day {
     const y = if (m <= 2) y_in - 1 else y_in;
@@ -109,13 +105,6 @@ pub fn classify(d: Dates, fallback_release: ?Day, today: Day) Status {
     return .in_theaters;
 }
 
-/// Announced digital date, or the typical window after theatrical release.
-pub fn expectedDigital(d: Dates, fallback_release: ?Day) ?struct { day: Day, estimated: bool } {
-    if (d.digital) |dig| return .{ .day = dig, .estimated = false };
-    const t = d.theatrical orelse fallback_release orelse return null;
-    return .{ .day = t + typical_digital_window_days, .estimated = true };
-}
-
 const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 
 /// "Oct 16, 2026".
@@ -129,25 +118,23 @@ pub fn describe(buf: []u8, status: Status, d: Dates, fallback_release: ?Day) []c
     var a: [24]u8 = undefined;
     var b: [24]u8 = undefined;
     const theatrical = d.theatrical orelse fallback_release;
-    const exp = expectedDigital(d, fallback_release);
     return switch (status) {
         .unknown => "Release date not announced yet",
         .digital => std.fmt.bufPrint(buf, "Out on digital since {s}", .{formatDay(&a, d.digital.?)}) catch "",
-        .upcoming => if (exp) |e|
-            std.fmt.bufPrint(buf, "In theaters {s} · digital {s}{s}", .{ formatDay(&a, theatrical.?), if (e.estimated) "expected around " else "", formatDay(&b, e.day) }) catch ""
+        .upcoming => if (d.digital) |digital|
+            std.fmt.bufPrint(buf, "In theaters {s} · digital {s}", .{ formatDay(&a, theatrical.?), formatDay(&b, digital) }) catch ""
         else
             std.fmt.bufPrint(buf, "In theaters {s}", .{formatDay(&a, theatrical.?)}) catch "",
-        .in_theaters => if (exp) |e|
-            std.fmt.bufPrint(buf, "In theaters since {s} · digital {s}{s}", .{ formatDay(&a, theatrical.?), if (e.estimated) "expected around " else "", formatDay(&b, e.day) }) catch ""
+        .in_theaters => if (d.digital) |digital|
+            std.fmt.bufPrint(buf, "In theaters since {s} · digital {s}", .{ formatDay(&a, theatrical.?), formatDay(&b, digital) }) catch ""
         else
             std.fmt.bufPrint(buf, "In theaters since {s}", .{formatDay(&a, theatrical.?)}) catch "",
     };
 }
 
-/// Copies are only expected once the film is out on digital (or physical).
-/// Before that, auto-grab is the primary action and searching is optional.
+/// After an empty source check, lead with a release alert only for upcoming films.
 pub fn grabFirst(status: Status) bool {
-    return status == .upcoming or status == .in_theaters;
+    return status == .upcoming;
 }
 
 test "civil day round-trips and orders" {
@@ -176,9 +163,10 @@ test "Street Fighter regression: a film in theaters is not 'check availability' 
     const d: Dates = .{ .theatrical = opened };
     const today = dayFromCivil(2026, 11, 30);
     try std.testing.expectEqual(Status.in_theaters, classify(d, null, today));
-    try std.testing.expect(grabFirst(.in_theaters));
+    try std.testing.expect(!grabFirst(classify(d, null, opened)));
+    try std.testing.expect(!grabFirst(.in_theaters));
     var buf: [128]u8 = undefined;
-    try std.testing.expectEqualStrings("In theaters since Oct 16, 2026 · digital expected around Nov 30, 2026", describe(&buf, .in_theaters, d, null));
+    try std.testing.expectEqualStrings("In theaters since Oct 16, 2026", describe(&buf, .in_theaters, d, null));
 }
 
 test "classify covers upcoming, digital and unknown" {

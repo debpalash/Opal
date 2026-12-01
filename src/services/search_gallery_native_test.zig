@@ -235,7 +235,7 @@ test "Native Search performance offline warmed maximum gallery scroll frames" {
 test "Native Search gallery offline SDL pixel capture" {
     const rows = try fixtureRows();
     defer alloc.free(rows);
-    for ([_][2]u32{ .{ 1360, 1000 }, .{ 640, 800 } }) |size| {
+    for ([_][2]u32{ .{ 1360, 1000 }, .{ 640, 800 }, .{ 390, 844 } }) |size| {
         for ([_]bool{ false, true }) |movies_only| {
             workers.init();
             try renderSize(size[0], size[1], rows, movies_only);

@@ -1593,6 +1593,7 @@ fn combinedStreamStatus() @import("resolver.zig").SourceStatus {
 
 const ResultAction = struct {
     idx: usize,
+    movie_index: ?usize = null,
     queue: bool = false,
     /// Folded source to play first (0 = the row's primary URL).
     source: usize = 0,
@@ -1725,15 +1726,15 @@ fn renderUniversalResults() void {
     const resolver = @import("resolver.zig");
     // Facet changes from this frame update counts and rows together.
     if (view_dirty) refreshSearchView();
-    if (view_cache.rows == null or view_cache.loaded == 0 or view_cache.count == 0) @import("search_preview.zig").stop();
-    if (view_cache.rows != null) ensureContentProjection();
+    if (view_cache.rows != null) ensureContentProjection() else content_projection.count = 0;
+    var titles: usize = 0;
+    var releases: usize = 0;
+    for (content_projection.groups[0..content_projection.count]) |*group| {
+        if (!galleryGroupVisible(group)) continue;
+        if (group.category == .releases) releases += 1 else titles += 1;
+    }
+    if (titles == 0) @import("search_preview.zig").stop();
     if (view_cache.query_len > 0 or view_cache.loaded > 0) {
-        var titles: usize = 0;
-        var releases: usize = 0;
-        for (content_projection.groups[0..content_projection.count]) |*group| {
-            if (!galleryGroupVisible(group)) continue;
-            if (group.category == .releases) releases += 1 else titles += 1;
-        }
         var count_buf: [128]u8 = undefined;
         const count = @import("../ui/search_gallery_pure.zig").resultSummary(&count_buf, titles, releases, view_cache.loading);
         _ = dvui.label(@src(), "{s}", .{count}, .{ .color_text = .{ .color = theme.colors.text_secondary }, .padding = dvui.Rect.all(theme.spacing.sm) });
@@ -1761,7 +1762,7 @@ fn renderUniversalResults() void {
         }
         return;
     }
-    if (view_cache.count == 0) {
+    if (titles == 0 and releases == 0) {
         components.emptyState(icons.tvg.lucide.@"search-x", "No matches for these filters", "Remove a filter to see more of the loaded results.");
         if (currentScope() != .all and components.actionButton(@src(), "Search all content", .secondary, 0)) changeSearchScope(.all);
         return;
@@ -1771,6 +1772,15 @@ fn renderUniversalResults() void {
     if (pending) |action| {
         // The selected row is owned by this frame's immutable snapshot.
         const item = &view_cache.rows.?[action.idx];
+        if (action.movie_index) |index| {
+            const movie = resolver.searchMovie(&view_cache.rows.?[index]);
+            if (!@import("profiles_maturity.zig").allowTmdb(&movie)) return;
+            if (resolver.rowRejected(item)) {
+                state.showToastTyped("This source is blocked. Choose another source.", .err);
+                return;
+            }
+            if (!action.queue) @import("tmdb.zig").stashMovie(&movie);
+        }
         if (action.queue) {
             if (!resolver.isRemoteQueueable(item)) {
                 state.showToastTyped("This result cannot be queued. Open it to resolve a usable torrent.", .err);
@@ -1947,6 +1957,7 @@ fn galleryIcon(category: search_content.Category) []const u8 {
     };
 }
 fn galleryGroupVisible(group: *const search_content.Group) bool {
+    if (!currentScope().matches(view_cache.projected[group.representative])) return false;
     for (group.indexes[0..group.count]) |index| if (search_view.matches(view_cache.projected[index], view_filters)) return true;
     return false;
 }
@@ -1957,7 +1968,9 @@ fn ensureContentProjection() void {
     var count: usize = 0;
     for (rows, 0..) |item, index| {
         if (item.name_len == 0 or (view_cache.nsfw and item.is_nsfw)) continue;
-        if (!currentScope().matches(view_cache.projected[index])) continue;
+        // Untyped release names need the catalog title and year to establish their scope.
+        const attach_release = (currentScope() == .movies_tv or currentScope() == .shows) and search_content.isRelease(item);
+        if (!attach_release and !currentScope().matches(view_cache.projected[index])) continue;
         indexes[count] = index;
         count += 1;
     }
@@ -2041,6 +2054,9 @@ fn renderContentGallery(pending: *?ResultAction) void {
             if (rows[index].source == .tmdb and selected.count > 1) continue;
             renderCompactRow(index, &rows[index], pending);
         }
+        if (pending.*) |*action| {
+            if (action.idx != selected.representative and featured_item.source == .tmdb and selected.category == .movies) action.movie_index = selected.representative;
+        }
     }
     var categories: [@typeInfo(search_content.Category).@"enum".field_names.len]search_content.Category = undefined;
     const category_count_visible = search_content.categoryOrder(&content_projection, visible[0..visible_count], &categories);
@@ -2081,9 +2097,12 @@ fn renderContentGallery(pending: *?ResultAction) void {
                 const art = gallery_layout.cardSize(galleryShape(category), width);
                 if (view_filters.content != .all) {
                     var grid = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .id_extra = 94950 + @as(usize, @intFromEnum(category)), .expand = .horizontal });
+                    const cell_w = @floor(media_card.pure.columns(grid.data().contentRect().w, art.w, GALLERY_CARD_MARGIN, 1, search_content.MAX_ROWS).card_w);
                     for (visible[0..visible_count]) |index| {
                         const group = &content_projection.groups[index];
-                        if (group.category == category) renderGalleryCard(group, if (rows[group.representative].source == .audiobooks) gallery_layout.cardSize(.square, width) else art);
+                        if (group.category != category) continue;
+                        const cell_h = if (rows[group.representative].source == .audiobooks) cell_w else cell_w * art.h / art.w;
+                        renderGalleryCard(group, .{ .w = cell_w, .h = cell_h });
                     }
                     grid.deinit();
                 } else {
@@ -2213,8 +2232,9 @@ fn renderGalleryHero(group: *const search_content.Group, width: f32, pending: *?
     const has_preview_backdrop = preview_state.identity == group.identity and preview_state.metadata.backdrop_url_len > 0;
     const has_backdrop = item.backdrop_url_len > 0 or has_preview_backdrop;
     const preview_active = preview_state.status == .playing or preview_state.status == .starting;
+    const stacked = gallery_layout.stackedHero(width);
     const art_size = gallery_layout.heroArtSize(width, has_backdrop or preview_active);
-    var art = dvui.overlay(@src(), .{ .id_extra = key +% 8, .min_size_content = .{ .w = art_size.w, .h = art_size.h }, .max_size_content = .{ .w = art_size.w, .h = art_size.h }, .color_fill = .{ .color = theme.colors.bg_elevated }, .background = true, .corners = dvui.CornerRect.all(theme.radius.md), .box_shadow = theme.elevation.md(), .margin = .{ .x = 0, .y = 0, .w = theme.spacing.xl, .h = 0 } });
+    var art = dvui.overlay(@src(), .{ .id_extra = key +% 8, .gravity_x = if (stacked) 0.5 else 0, .min_size_content = .{ .w = art_size.w, .h = art_size.h }, .max_size_content = .{ .w = art_size.w, .h = art_size.h }, .color_fill = .{ .color = theme.colors.bg_elevated }, .background = true, .corners = dvui.CornerRect.all(theme.radius.md), .box_shadow = theme.elevation.md(), .margin = .{ .x = 0, .y = 0, .w = if (stacked) 0 else theme.spacing.xl, .h = if (stacked) theme.spacing.md else 0 } });
     if (preview_active) {
         if (art.data().visible()) preview.render(@src(), key +% 9, art_size.w, art_size.h);
     } else if (has_backdrop) {
@@ -2234,19 +2254,27 @@ fn renderGalleryHero(group: *const search_content.Group, width: f32, pending: *?
     _ = dvui.label(@src(), "{s}", .{searchRowTitle(item.name[0..item.name_len], heading, copy_width, &title)}, .{ .id_extra = 95002, .color_text = .{ .color = theme.colors.text_primary }, .font = heading, .max_size_content = .{ .w = copy_width, .h = heading.textHeight() * 2 }, .margin = .{ .x = 0, .y = 4, .w = 0, .h = 8 } });
     if (item.detail_len > 0) searchRowLine(95003, safeUtf8(item.detail[0..item.detail_len]), dvui.themeGet().font_body.withSize(theme.font_size.subtitle), copy_width, theme.colors.text_secondary);
     if (item.summary_len > 0) {
-        var summary = dvui.textLayout(@src(), .{ .break_lines = true }, .{ .id_extra = 95004, .expand = .horizontal, .background = false, .color_fill = .{ .color = theme.transparent }, .max_size_content = .{ .w = copy_width, .h = dvui.themeGet().font_body.textHeight() * 4 }, .margin = .{ .x = 0, .y = 10, .w = 0, .h = 12 } });
+        var summary = dvui.textLayout(@src(), .{ .break_lines = true }, .{ .id_extra = 95004, .expand = .horizontal, .background = false, .color_fill = .{ .color = theme.transparent }, .max_size_content = dvui.Options.MaxSize.width(copy_width), .margin = .{ .x = 0, .y = 10, .w = 0, .h = 12 } });
         summary.addText(safeUtf8(item.summary[0..item.summary_len]), .{ .color_text = .{ .color = theme.colors.text_secondary }, .font = dvui.themeGet().font_body.withSize(theme.font_size.subtitle).withLineHeight(theme.line_height.relaxed) });
         summary.deinit();
     }
     var actions = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .id_extra = 95005, .expand = .horizontal });
     const television = item.source == .tmdb and std.mem.eql(u8, item.catalog_kind[0..item.catalog_kind_len], "tv");
-    if (item.source != .tmdb or television) {
+    const movie = item.source == .tmdb and !television;
+    const single = if (movie and groupSourceTotal(group) == 1) singleMovieSource(group) else null;
+    if (single) |index| {
+        const source = &view_cache.rows.?[index];
+        const label = if (source.source == .torrent) "Open torrent" else if (source.source == .plugin) "Open plugin source" else "Play";
+        if (components.heroButton(@src(), icons.tvg.lucide.play, label, .primary, 95006)) pending.* = .{ .idx = index, .movie_index = group.representative };
+    } else if (movie and group.offer_count == 0) {
+        if (components.heroButton(@src(), icons.tvg.lucide.search, "Find sources", .primary, 95006)) pending.* = .{ .idx = group.representative };
+    } else if (!movie) {
         if (components.heroButton(@src(), if (television) icons.tvg.lucide.@"list-video" else icons.tvg.lucide.play, if (television) "Episodes" else "Open", .primary, 95006)) pending.* = .{ .idx = group.representative };
     }
-    if (group.offer_count > 0) {
+    if (group.offer_count > 0 and single == null) {
         var source_text: [48]u8 = undefined;
         const text = std.fmt.bufPrint(&source_text, "Sources ({d})", .{groupSourceTotal(group)}) catch "Sources";
-        if (components.heroButton(@src(), icons.tvg.lucide.layers, text, .secondary, 95007)) gallery_show_sources = !gallery_show_sources;
+        if (components.heroButton(@src(), icons.tvg.lucide.layers, text, if (movie) .primary else .secondary, 95007)) gallery_show_sources = !gallery_show_sources;
     }
     const store = @import("library_store.zig");
     var identity: [32]u8 = undefined;
@@ -2474,6 +2502,14 @@ fn searchRowLine(id: usize, text: []const u8, font: dvui.Font, width: f32, color
     var line: [1024]u8 = undefined;
     const clipped = @import("../ui/footer_pure.zig").compactTitle(&line, clean, end);
     _ = dvui.label(@src(), "{s}", .{clipped}, .{ .id_extra = id, .font = font, .color_text = .{ .color = color }, .max_size_content = .{ .w = @max(0, width), .h = font.textHeight() } });
+}
+
+fn singleMovieSource(group: *const search_content.Group) ?usize {
+    for (group.indexes[0..group.count]) |index| {
+        const view = view_cache.projected[index];
+        if (view.playable or view.torrent) return index;
+    }
+    return null;
 }
 
 /// A group's offer rows plus every same-work rendition pushInto folded into
@@ -3016,4 +3052,30 @@ pub fn visibleScopedRowsForTest() usize {
 pub fn firstRankedCatalogForTest() i32 {
     if (content_projection.count == 0) return 0;
     return view_cache.rows.?[content_projection.groups[0].representative].catalog_id;
+}
+
+test "Native Search gallery offline SDL pixel capture: scoped movie keeps its matching torrent" {
+    const resolver = @import("resolver.zig");
+    var film = resolver.ResolvedItem{ .source = .tmdb, .catalog_id = 42, .year = 2026 };
+    const title = "The Social Reckoning";
+    @memcpy(film.name[0..title.len], title);
+    film.name_len = title.len;
+    @memcpy(film.catalog_kind[0..5], "movie");
+    film.catalog_kind_len = 5;
+    var torrent = resolver.ResolvedItem{ .source = .torrent };
+    const name = "The.Social.Reckoning.2026.1080p";
+    @memcpy(torrent.name[0..name.len], name);
+    torrent.name_len = name.len;
+    const magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    @memcpy(torrent.url[0..magnet.len], magnet);
+    torrent.url_len = magnet.len;
+    const saved_scope = currentScope();
+    defer setSearchScope(saved_scope);
+    setSearchScope(.movies_tv);
+    setGalleryFixtureForTest(&.{ film, torrent }, title);
+    defer shutdown();
+    ensureContentProjection();
+    try std.testing.expectEqual(@as(usize, 1), content_projection.count);
+    try std.testing.expectEqual(@as(usize, 1), content_projection.groups[0].offer_count);
+    try std.testing.expectEqual(@as(?usize, 1), singleMovieSource(&content_projection.groups[0]));
 }

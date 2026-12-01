@@ -187,13 +187,37 @@ fn isOffer(row: anytype) bool {
     if (@hasField(@TypeOf(row), "opds_entry")) {
         if (std.mem.eql(u8, source, "opds") and row.opds_entry.is_navigation) return false;
     }
+    if (@hasField(@TypeOf(row), "plugin_item_id_len")) {
+        if (std.mem.eql(u8, source, "plugin") and row.plugin_id_len > 0 and row.plugin_item_id_len > 0) return true;
+    }
     return row.url_len > 0;
+}
+/// Plugins often return their own item IDs. Join a stream to a catalog film
+/// only when its title and year identify exactly one film in the snapshot.
+fn pluginCatalogKey(rows: anytype, offer: anytype) ?u64 {
+    if (!std.mem.eql(u8, @tagName(offer.source), "plugin") or offer.year == 0 or
+        !std.ascii.eqlIgnoreCase(offer.catalog_kind[0..offer.catalog_kind_len], "movie") or !isOffer(offer)) return null;
+    var key: ?u64 = null;
+    for (rows) |*work| {
+        if (!std.mem.eql(u8, @tagName(work.source), "tmdb") or category(work.*) != .movies or
+            work.year != offer.year or !std.ascii.eqlIgnoreCase(title(work), title(&offer))) continue;
+        if (media_identity.compareTitle(mediaIdentity(work.*), mediaIdentity(offer)) == .different) continue;
+        const candidate = identity(work.*);
+        if (key != null and key.? != candidate) return null;
+        key = candidate;
+    }
+    return key;
 }
 fn hasSameOffer(rows: anytype, group: *const Group, row: anytype) bool {
     for (group.indexes[0..group.count]) |index| {
         const previous = rows[index];
         if (!isOffer(previous) or previous.source != row.source) continue;
-        if (std.mem.eql(u8, previous.url[0..previous.url_len], row.url[0..row.url_len])) return true;
+        if (row.url_len > 0 and std.mem.eql(u8, previous.url[0..previous.url_len], row.url[0..row.url_len])) return true;
+        if (@hasField(@TypeOf(row), "plugin_item_id_len")) {
+            if (row.url_len == 0 and previous.url_len == 0 and row.plugin_item_id_len > 0 and
+                std.mem.eql(u8, previous.plugin_id[0..previous.plugin_id_len], row.plugin_id[0..row.plugin_id_len]) and
+                std.mem.eql(u8, previous.plugin_item_id[0..previous.plugin_item_id_len], row.plugin_item_id[0..row.plugin_item_id_len])) return true;
+        }
     }
     return false;
 }
@@ -209,8 +233,9 @@ pub fn projectInto(rows: anytype, indices: []const usize, out: *Projection) void
     out.count = 0;
     for (indices) |index| {
         if (index >= rows.len or index >= MAX_ROWS or isRelease(rows[index])) continue;
+        const work_key = pluginCatalogKey(rows, rows[index]) orelse identity(rows[index]);
         var found: ?usize = null;
-        for (out.groups[0..out.count], 0..) |group, g| if (sameWork(rows[group.representative], rows[index]) or identity(rows[group.representative]) == identity(rows[index])) {
+        for (out.groups[0..out.count], 0..) |group, g| if (sameWork(rows[group.representative], rows[index]) or group.identity == work_key) {
             found = g;
             break;
         };
@@ -224,7 +249,7 @@ pub fn projectInto(rows: anytype, indices: []const usize, out: *Projection) void
             continue;
         }
         if (out.count == MAX_ROWS) break;
-        out.groups[out.count] = .{ .representative = index, .category = category(rows[index]), .identity = identity(rows[index]), .score = rows[index].score };
+        out.groups[out.count] = .{ .representative = index, .category = category(rows[index]), .identity = work_key, .score = rows[index].score };
         append(&out.groups[out.count], index, isOffer(rows[index]));
         out.count += 1;
     }
@@ -243,8 +268,9 @@ pub fn projectInto(rows: anytype, indices: []const usize, out: *Projection) void
         // association. Evaluate candidate identities against the entire snapshot.
         if (matches == 1) {
             const linked = rows[out.groups[match.?].representative];
-            for (rows) |other| {
-                if (isRelease(other) or identity(other) == identity(linked)) continue;
+            const group = &out.groups[match.?];
+            for (rows, 0..) |other, other_index| {
+                if (isRelease(other) or identity(other) == identity(linked) or std.mem.indexOfScalar(u16, group.indexes[0..group.count], @intCast(other_index)) != null) continue;
                 const other_cat = category(other);
                 if ((other_cat == .movies or other_cat == .shows) and
                     (releaseMatches(other.name[0..other.name_len], other.year, rows[index].name[0..rows[index].name_len]) or
@@ -323,7 +349,7 @@ test "strict work release linking preserves title year and rejects ambiguity" {
     try std.testing.expect(!releaseMatches("Reacher", 0, "Reacher.2022"));
 }
 const Fixture = struct {
-    source: enum { tmdb, torrent, music } = .tmdb,
+    source: enum { tmdb, torrent, music, plugin } = .tmdb,
     catalog_kind: [8]u8 = @splat(0),
     catalog_kind_len: usize = 0,
     catalog_imdb: [16]u8 = @splat(0),
@@ -361,6 +387,21 @@ test "projection groups releases only with one catalog and retains original filt
     projectInto(&rows, &.{2}, out);
     try std.testing.expectEqual(@as(usize, 2), out.groups[0].representative);
 }
+test "plugin movie links to a unique catalog across arrival order and does not hide its torrent" {
+    var rows = [_]Fixture{ fixture(.plugin, "Arrival", 2016, 0), fixture(.tmdb, "Arrival", 2016, 1), fixture(.torrent, "Arrival.2016.1080p", 0, 0) };
+    const out = try std.testing.allocator.create(Projection);
+    defer std.testing.allocator.destroy(out);
+    for ([_][3]usize{ .{ 0, 1, 2 }, .{ 1, 2, 0 } }) |order| {
+        projectInto(&rows, &order, out);
+        try std.testing.expectEqual(@as(usize, 1), out.count);
+        try std.testing.expectEqual(@as(usize, 1), out.groups[0].representative);
+        try std.testing.expectEqual(@as(usize, 2), out.groups[0].offer_count);
+    }
+    rows[2] = fixture(.tmdb, "Arrival", 2016, 22);
+    projectInto(&rows, &.{ 0, 1, 2 }, out);
+    try std.testing.expectEqual(@as(usize, 3), out.count);
+}
+
 test "late catalogs reclaim torrent saturation without unbounding results" {
     var rows: [16]Fixture = undefined;
     for (&rows, 0..) |*row, i| {
