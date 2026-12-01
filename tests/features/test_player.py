@@ -246,7 +246,7 @@ def test_watch_commit_smart_play_onboarding():
         "chat play does not mutate live search": "resolver.playResolvedItem(&item)" in ai_chat
             and "resolver.results[0]" not in _between(ai_chat, "pub fn playChatResult", "\nfn "),
         "welcome actions": "triggerFileOpen()" in ob and "router.navigate(.browse)" in ob and "onboarded" in ob,
-        "source setup on the title": "plugins.installStarterPack()" in _src("src/ui/title_details.zig"),
+        "source setup on the title": "plugins.installStarterPack()" in _src("src/ui/movie_search.zig"),
         "starter pack": "pub fn installStarterPack" in pr and "torrentio" in pr,
         "persist + grandfather": '"onboarded"' in cfg and "anyInstalled" in cfg,
         "wizard rendered": "onboarding.zig" in mn,

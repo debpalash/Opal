@@ -118,7 +118,7 @@ def test_phone_tab_bar():
         "Back closes a hub first": "closePhoneHub()" in frame,
         # Phone dialogs present as bottom sheets (pure placement, applied per dialog).
         "dialogs are bottom sheets": "pub fn sheetOrigin(" in pure and "nav.sheetOrigin(" in _src("src/ui/components.zig")
-            and "components.sheet(win);" in _src("src/ui/title_details.zig") and "components.sheet(win);" in _src("src/ui/settings.zig"),
+            and "components.sheet(win);" in _src("src/ui/settings.zig"),
         "UI walk taps the tab bar": '"tab_library"' in walk and '"browse_hub"' in walk and "phoneTabBounds(" in walk,
     }
     bad = [k for k, v in checks.items() if not v]

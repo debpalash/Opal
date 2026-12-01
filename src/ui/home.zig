@@ -372,7 +372,7 @@ fn renderPicksRail(card_w: f32) bool {
             defer acts.deinit();
             // Themed components (CLAUDE.md theming rule): Details is the
             // card's one text action; Dismiss is a quiet icon (tooltip label).
-            if (components.actionButton(@src(), "Details", .secondary, 48300 + i)) tmdb.openOrSearch(&items[i]);
+            if (components.actionButton(@src(), tmdb.catalogAction(&items[i]), .secondary, 48300 + i)) tmdb.openOrSearch(&items[i]);
             if (components.iconButton(@src(), icons.tvg.lucide.x, "Dismiss", false)) dismissed = i;
         }
         tmdb.renderPosterCard(&items[i], i, card_w, poster_h);
