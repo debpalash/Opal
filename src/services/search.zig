@@ -1097,6 +1097,13 @@ pub fn shutdown() void {
     is_searching.store(false, .release);
     if (view_cache.rows) |rows| @import("../core/alloc.zig").allocator.free(rows);
     view_cache.rows = null;
+    view_cache.loaded = 0;
+    view_cache.count = 0;
+    view_cache.movie = null;
+    view_filters = .{};
+    size_choice = 0;
+    result_scroll = .{};
+    view_dirty = true;
 }
 
 pub fn triggerSearch(query_text: []const u8) void {
@@ -1634,8 +1641,9 @@ var view_cache: ViewCache = .{};
 /// performed while the resolver's lifecycle/results locks are held.
 fn refreshSearchView() void {
     const resolver = @import("resolver.zig");
-    if (view_cache.rows == null) view_cache.rows = @import("../core/alloc.zig").allocator.alloc(resolver.ResolvedItem, resolver.MAX_RESULTS) catch return;
-    const snap = resolver.copySearchSnapshot(view_cache.rows.?, view_cache.revision);
+    const new_buffer = view_cache.rows == null;
+    if (new_buffer) view_cache.rows = @import("../core/alloc.zig").allocator.alloc(resolver.ResolvedItem, resolver.MAX_RESULTS) catch return;
+    const snap = resolver.copySearchSnapshot(view_cache.rows.?, if (new_buffer) std.math.maxInt(u64) else view_cache.revision);
     const query_changed = !std.mem.eql(u8, view_cache.query[0..view_cache.query_len], snap.query[0..snap.query_len]);
     view_cache.movie = snap.movie;
     view_cache.movie_progress = snap.movie_progress;
