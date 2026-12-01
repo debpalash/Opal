@@ -34,14 +34,17 @@ pub const MAX_ID_LEN = 32;
 pub const MAX_FIELD_LEN = 24;
 pub const MAX_VAL_LEN = 512;
 
-/// Jackett endpoints are credentials for a user-owned service, rather than
-/// replaceable public scraper defaults. A manifest refresh must preserve them.
+/// Self-hosted indexers keep their instance URL, credentials and index selection
+/// across manifest updates.
 pub fn manifestCanReplaceInstalledSource(id: []const u8) bool {
-    return !std.mem.eql(u8, id, "jackett");
+    for ([_][]const u8{ "jackett", "torznab", "prowlarr", "bitmagnet" }) |configured| {
+        if (std.mem.eql(u8, id, configured)) return false;
+    }
+    return true;
 }
 
-test "manifest migration cannot reset managed Jackett credentials and selection" {
-    try std.testing.expect(!manifestCanReplaceInstalledSource("jackett"));
+test "manifest migration preserves configured torrent indexers" {
+    inline for (.{ "jackett", "torznab", "prowlarr", "bitmagnet" }) |id| try std.testing.expect(!manifestCanReplaceInstalledSource(id));
     try std.testing.expect(manifestCanReplaceInstalledSource("yts"));
 }
 pub const FieldSnapshot = struct {
