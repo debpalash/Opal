@@ -1101,6 +1101,11 @@ pub fn filmOffer(backend: FilmBackend, film: *const state.TmdbItem, cancellation
 /// Native Search opens movie metadata inside the same dialog as Browse.
 pub fn openSearchItem(row: *const ResolvedItem) void {
     if (row.source != .tmdb or !std.mem.eql(u8, row.catalog_kind[0..row.catalog_kind_len], "movie")) return playResolvedItem(row);
+    const movie = searchMovie(row);
+    @import("tmdb.zig").requestDetails(&movie);
+}
+
+pub fn searchMovie(row: *const ResolvedItem) state.TmdbItem {
     var movie: state.TmdbItem = .{ .id = row.catalog_id, .rating = row.rating };
     copyField(&movie.title, &movie.title_len, row.name[0..row.name_len]);
     copyField(&movie.imdb_id, &movie.imdb_id_len, row.catalog_imdb[0..row.catalog_imdb_len]);
@@ -1111,7 +1116,7 @@ pub fn openSearchItem(row: *const ResolvedItem) void {
         const year = std.fmt.bufPrint(&movie.year, "{d}", .{row.year}) catch "";
         movie.year_len = year.len;
     }
-    @import("tmdb.zig").requestDetails(&movie);
+    return movie;
 }
 
 pub fn filmMatches(film: *const state.TmdbItem, row: *const ResolvedItem) bool {
@@ -4658,8 +4663,10 @@ fn queryStremioAddons(addons: []const @import("stremio.zig").Addon, types: []con
         };
         for (parsed[0..count]) |source| {
             var item = ResolvedItem{ .source = .stremio, .transport = source, .seeds = source.seeds };
-            if (std.mem.eql(u8, media_type.?, "movie") and @import("media_identity_pure.zig").parseImdb(stream_id) != null)
+            if (std.mem.eql(u8, media_type.?, "movie") and @import("media_identity_pure.zig").parseImdb(stream_id) != null) {
                 copyField(&item.catalog_imdb, &item.catalog_imdb_len, stream_id);
+                copyField(&item.catalog_kind, &item.catalog_kind_len, "movie");
+            }
             copyField(&item.url, &item.url_len, source.url[0..source.url_len]);
             const name = if (source.title_len > 0) source.title[0..source.title_len] else addon.name[0..addon.name_len];
             copyField(&item.name, &item.name_len, name);

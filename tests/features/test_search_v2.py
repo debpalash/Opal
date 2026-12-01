@@ -198,7 +198,7 @@ def test_visual_search_gallery():
         "stable poster worker addresses": "gallery_covers: [196]GalleryCover" in search and "!entry.slot.fetching" in search,
         "progressive selection identity": "gallery_layout.retainSelection(" in search,
         "explicit isolated preview": "preview.start()" in search and "preview.select(" in search and "state.app.players.append" not in preview,
-        "hidden or empty feature stops preview": 'view_cache.count == 0) @import("search_preview.zig").stop()' in search
+        "hidden or empty feature stops preview": 'if (titles == 0) @import("search_preview.zig").stop()' in search
             and 'else @import("search_preview.zig").stop()' in search,
         "filtered categories use wrapping native grid": "if (view_filters.content != .all)" in search
             and "var grid = dvui.flexbox" in search,

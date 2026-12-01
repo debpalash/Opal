@@ -35,8 +35,8 @@ fn setup() !void {
     @memset(&state.app.pending_files_selection, true);
     metadata.setFixtureForTest(.{ .name = "Offline torrent metadata fixture with a long multilingual release title", .files = &files });
     if (current == .title_in_theaters) {
-        // Theatrical-only film (no TMDB id → no network): the dialog must show
-        // its release window and lead with auto-grab, not "check availability".
+        // Theatrical-only film with workers disabled: show the release window
+        // and allow a source retry before the digital release.
         var film: state.TmdbItem = .{};
         const fields = .{ .{ &film.title, &film.title_len, "Street Fighter" }, .{ &film.year, &film.year_len, "2026" }, .{ &film.media_type, &film.media_type_len, "movie" }, .{ &film.release_date, &film.release_date_len, "2026-10-16" }, .{ &film.overview, &film.overview_len, "Offline fixture: a film still in theaters with no digital release yet." } };
         inline for (fields) |f| {

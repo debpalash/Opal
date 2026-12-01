@@ -23,7 +23,6 @@ var open = false;
 var film: state.TmdbItem = .{};
 var setup: Setup = .closed;
 var install: ?plugins.StarterInstall = null;
-var checked_sources = false;
 var deadline_ms: i64 = 0;
 var timed_out = false;
 var owner_route: @import("../core/router.zig").Route = .home;
@@ -32,7 +31,6 @@ var mutex: @import("../core/sync.zig").Mutex = .{};
 var generation = std.atomic.Value(u64).init(0);
 var pending: usize = 0;
 var offers: [backends.len]resolver.FilmOffer = @splat(.{});
-var libraries_checked: std.EnumSet(Backend) = .empty;
 
 // ── Release window (TMDB release_dates) and the Wanted list ──
 var rel_mutex: @import("../core/sync.zig").Mutex = .{};
@@ -88,8 +86,6 @@ fn resetChecks() void {
     _ = generation.fetchAdd(1, .acq_rel);
     pending = 0;
     offers = @splat(.{});
-    libraries_checked = .empty;
-    checked_sources = false;
     deadline_ms = 0;
     timed_out = false;
 }
@@ -110,7 +106,6 @@ fn checkWorker(id: u64, backend: Backend, movie: state.TmdbItem) void {
 fn check(list: []const Backend) void {
     for (list) |backend| {
         if (!backend.enabled()) continue;
-        if (std.mem.indexOfScalar(Backend, &libraries, backend) != null) libraries_checked.insert(backend);
         mutex.lock();
         pending += 1;
         const id = generation.load(.acquire);
@@ -135,7 +130,6 @@ fn retryTitle() void {
     check(&sources);
     deadline_ms = @import("../core/io_global.zig").monotonicMilliTimestamp() + check_timeout_ms;
     dvui.timer(dvui.Id.extendId(null, @src(), 0), check_timeout_ms * std.time.us_per_ms);
-    checked_sources = true;
     setup = .closed;
 }
 
@@ -147,10 +141,7 @@ pub fn render() void {
         open = true;
         setup = .closed;
         install = null;
-        resetChecks();
-        if (comptime !@import("../core/platform_pure.zig").mobile) {
-            if (!isTv()) check(&libraries);
-        }
+        if (!isTv() and comptime !@import("../core/platform_pure.zig").mobile) retryTitle() else resetChecks();
         startReleaseFetch();
         wanted_id = if (isTv()) null else wanted.lookup(.movie, film.title[0..film.title_len], filmYear());
     }
@@ -183,8 +174,7 @@ pub fn render() void {
             if (@import("../services/profiles.zig").runningIsKid()) {
                 setup = .closed;
             } else if (connected) {
-                resetChecks();
-                check(&libraries);
+                retryTitle();
                 setup = .closed;
             } else {
                 {
@@ -273,8 +263,7 @@ fn renderHero(title: []const u8) void {
     }
 }
 
-/// Status pill + one human line: "In theaters since Oct 16, 2026 · digital
-/// expected around Nov 30, 2026" (release_status_pure.describe).
+/// Show the announced release dates when available.
 fn renderReleaseLine(status: release.Status, dates: release.Dates, fallback: ?release.Day, waiting: bool) void {
     if (isTv()) return;
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .x = 0, .y = 0, .w = 0, .h = theme.spacing.xs } });
@@ -392,31 +381,26 @@ fn renderAvailability() void {
     }
     if (install) |result| components.bodyText(@src(), result.message(), if (result.failed > 0 or !result.ready()) theme.colors.warning else theme.colors.text_secondary);
 
-    // Where the film is in its release window decides the primary action: a
-    // film still in theaters is auto-grabbed when a copy appears (with an
-    // explicit "Search anyway"); a film on digital is searched first.
+    // Release dates provide context while enabled sources report actual offers.
     const rel = releaseNow();
     const status = rel.status;
     if (ready.count() == 0) renderReleaseLine(status, rel.dates, rel.fallback, rel.wait);
 
     if (loading) {
-        components.bodyText(@src(), if (checked_sources) "Searching sources…" else "Checking your library…", theme.colors.text_tertiary);
-    } else if (checked_sources and ready.count() == 0) {
+        components.bodyText(@src(), "Searching sources…", theme.colors.text_tertiary);
+    } else if (ready.count() == 0) {
         components.bodyText(@src(), if (timed_out) "No copy from the sources that replied. Others timed out." else if (failed) "Some sources could not be reached. No copy found yet." else "No copy found in the sources checked.", theme.colors.text_secondary);
-    } else if (ready.count() == 0 and failed) {
-        components.bodyText(@src(), "Could not finish checking your library.", theme.colors.text_tertiary);
     }
 
     const kid = @import("../services/profiles.zig").runningIsKid();
     if (!loading and ready.count() == 0) {
         var actions = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = theme.spacing.xs } });
         defer actions.deinit();
-        const search_label = if (checked_sources) "Search again" else if (release.grabFirst(status)) "Search anyway" else "Find sources";
         if (release.grabFirst(status) and !kid) {
             wantedButton(.primary);
-            if (components.heroButton(@src(), icons.tvg.lucide.search, search_label, .secondary, 0)) retryTitle();
+            if (components.heroButton(@src(), icons.tvg.lucide.search, "Search again", .secondary, 0)) retryTitle();
         } else {
-            if (components.heroButton(@src(), icons.tvg.lucide.search, search_label, .primary, 0)) retryTitle();
+            if (components.heroButton(@src(), icons.tvg.lucide.search, "Search again", .primary, 0)) retryTitle();
             if (!kid) wantedButton(.secondary);
         }
     }
@@ -434,7 +418,7 @@ fn renderAvailability() void {
             if (install.?.ready()) retryTitle();
         }
     }
-    if (checked_sources and ready.count() == 0 and components.actionButton(@src(), "View other search results", .secondary, 0)) {
+    if (!loading and ready.count() == 0 and components.actionButton(@src(), "View other search results", .secondary, 0)) {
         open = false;
         resetChecks();
         tmdb.sendToSearch(&film);

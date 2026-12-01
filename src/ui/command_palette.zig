@@ -95,6 +95,13 @@ pub fn toggle() void {
     state.app.command_palette_open = opening;
 }
 
+fn searchContent(query: []const u8) void {
+    state.navigateToTabNow(.Search);
+    @import("../services/search.zig").submitQuery(query);
+    close();
+    dvui.refresh(null, @src(), null);
+}
+
 fn runCommand(cmd: Command) void {
     if (cmd.tab) |tab| {
         if (tab == .Search) @import("../services/search.zig").changeSearchScope(.all);
@@ -133,7 +140,7 @@ pub fn render() void {
         defer heading.deinit();
         var words = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
         var title_data: dvui.WidgetData = undefined;
-        _ = dvui.label(@src(), "Go to a page", .{}, .{ .data_out = &title_data, .color_text = colors.wrap(theme.colors.text_primary) });
+        _ = dvui.label(@src(), "Search Opal", .{}, .{ .data_out = &title_data, .color_text = colors.wrap(theme.colors.text_primary) });
         if (@import("builtin").is_test) title_rect = title_data.borderRectScale().r;
         var hint_data: dvui.WidgetData = undefined;
         _ = dvui.label(@src(), "Arrow keys to move · Enter to open · Esc to close", .{}, .{
@@ -159,7 +166,7 @@ pub fn render() void {
             event.handled = true;
         }
     }
-    var entry = dvui.textEntry(@src(), .{ .text = .{ .buffer = &PaletteState.query_buf }, .placeholder = "Search pages and actions…" }, .{
+    var entry = dvui.textEntry(@src(), .{ .text = .{ .buffer = &PaletteState.query_buf }, .placeholder = "Search content, pages, and actions…" }, .{
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = 24 },
         .padding = dvui.Rect.all(theme.spacing.sm),
@@ -186,10 +193,11 @@ pub fn render() void {
             count += 1;
         }
     }
-    if (changed or PaletteState.selected >= count) PaletteState.selected = 0;
-    if (count > 0 and step != 0) PaletteState.selected = @intCast(@mod(@as(i32, @intCast(PaletteState.selected)) + step, @as(i32, @intCast(count))));
-    if (entered and count > 0) {
-        runCommand(commands()[filtered[PaletteState.selected]]);
+    const total = count + @intFromBool(query.len > 0);
+    if (changed or PaletteState.selected >= total) PaletteState.selected = 0;
+    if (total > 0 and step != 0) PaletteState.selected = @intCast(@mod(@as(i32, @intCast(PaletteState.selected)) + step, @as(i32, @intCast(total))));
+    if (entered and total > 0) {
+        if (PaletteState.selected == count) searchContent(query) else runCommand(commands()[filtered[PaletteState.selected]]);
         return;
     }
     {
@@ -208,6 +216,11 @@ pub fn render() void {
                 return;
             }
         }
-        if (count == 0) components.emptyState(icons.tvg.lucide.@"search-x", "No matching commands", "Try a page name, such as Movies or Downloads.");
+        if (query.len > 0) {
+            var label_buf: [176]u8 = undefined;
+            const label = std.fmt.bufPrint(&label_buf, "Search all content for “{s}”", .{query}) catch "Search all content";
+            const selected = PaletteState.selected == count;
+            if (components.selectableListItem(@src(), commands().len, icons.tvg.lucide.search, label, "", .{ .selected = selected, .reveal = selected and step != 0 })) searchContent(query);
+        }
     }
 }
