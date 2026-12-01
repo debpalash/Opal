@@ -110,9 +110,15 @@ def test_phone_tab_bar():
         "rail dropped on phones": "if (phone or (!base_layout.expanded and !rail_auto.visible))" in shell,
         "tab bar routed through pure": "phone_nav.barVisible(" in shell and "phone_nav.activeTab(" in shell and "phone_nav.hubAfterTap(" in shell,
         "bar reuses rail auto-hide state": ".scroll_visible = rail_auto.visible" in shell and "phone_nav.revealsBar(" in shell,
-        "one top row on phones": "const in_band = cutout_band > 0 and !phone;" in shell and "if (!in_band and !phone) renderBrandAndToggle(" in shell,
+        # Notched phones: brand + profile/More flank the Dynamic Island, so the
+        # query row below is the query alone (no sidebar toggle on phones).
+        "one top row on phones": "const in_band = cutout_band > 0;" in shell and "if (!in_band and !phone) renderBrandAndToggle(" in shell
+            and "if (phoneLayout()) renderBrand(false, compact) else renderBrandAndToggle(false, compact);" in shell,
         "bar clears the home indicator": "shell.safe_bottom = safe.bottom;" in frame and "phone_nav.bottomPad(safe_bottom)" in shell,
         "Back closes a hub first": "closePhoneHub()" in frame,
+        # Phone dialogs present as bottom sheets (pure placement, applied per dialog).
+        "dialogs are bottom sheets": "pub fn sheetOrigin(" in pure and "nav.sheetOrigin(" in _src("src/ui/components.zig")
+            and "components.sheet(win);" in _src("src/ui/title_details.zig") and "components.sheet(win);" in _src("src/ui/settings.zig"),
         "UI walk taps the tab bar": '"tab_library"' in walk and '"browse_hub"' in walk and "phoneTabBounds(" in walk,
     }
     bad = [k for k, v in checks.items() if not v]

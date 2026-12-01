@@ -584,10 +584,11 @@ fn renderTopNav(compact: bool, narrow: bool) void {
     });
     defer bar.deinit();
 
-    // Phones: ONE row (query + scope chip + profile + More). The tab bar owns
-    // destinations, so neither the brand nor the sidebar toggle is needed.
+    // Phones: the query row is the query (plus scope chip); the tab bar owns
+    // destinations. On notched phones the brand, profile and More move into
+    // the strip beside the Dynamic Island so the query gets the full width.
     const phone = phoneLayout();
-    const in_band = cutout_band > 0 and !phone;
+    const in_band = cutout_band > 0;
     if (!in_band and !phone) renderBrandAndToggle(browser_toolbar, compact);
     // Persistent navigation owns destinations; this row owns the single query.
     if (browser_toolbar) {
@@ -624,11 +625,11 @@ fn renderCutoutBand(compact: bool) void {
         .padding = .{ .x = theme.spacing.sm, .y = offset, .w = theme.spacing.sm, .h = 0 },
     });
     defer band.deinit();
-    // Phones: the query row carries More and the tab bar carries navigation,
-    // so nothing flanks the island — the strip only keeps content clear of it.
-    if (phoneLayout()) return;
+    // Phones: the tab bar carries navigation, so the left side is just the
+    // brand (no sidebar toggle); profile + More sit right of the island like
+    // status-bar items, which frees the query row below.
     var left = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0, .min_size_content = .{ .w = 0, .h = row_h } });
-    renderBrandAndToggle(false, compact);
+    if (phoneLayout()) renderBrand(false, compact) else renderBrandAndToggle(false, compact);
     left.deinit();
     var gap = dvui.box(@src(), .{}, .{ .expand = .horizontal });
     gap.deinit();
@@ -638,6 +639,11 @@ fn renderCutoutBand(compact: bool) void {
 }
 
 fn renderBrandAndToggle(browser_toolbar: bool, compact: bool) void {
+    renderBrand(browser_toolbar, compact);
+    renderSidebarToggle();
+}
+
+fn renderBrand(browser_toolbar: bool, compact: bool) void {
     // Keep the product identity beside the sidebar control, including when the
     // rail is collapsed. The compact wordmark still leaves the query room to
     // shrink on narrow windows.
@@ -662,7 +668,9 @@ fn renderBrandAndToggle(browser_toolbar: bool, compact: bool) void {
         });
         brand.deinit();
     }
+}
 
+fn renderSidebarToggle() void {
     // The sidebar toggle stays in the chrome; destinations stay in the rail.
     const sidebar_expanded = sidebar_layout.layout(
         @import("../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale),

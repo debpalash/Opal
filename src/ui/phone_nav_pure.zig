@@ -169,3 +169,28 @@ test "regression: a page without a scroll area cannot push the tab bar off scree
     try std.testing.expectEqual(@as(f32, 0), bodyMaxHeight(100, 60, 130));
     try std.testing.expectEqual(std.math.floatMax(f32), bodyMaxHeight(0, 0, 0));
 }
+
+/// Gap between a phone bottom sheet and the screen edge (or keyboard).
+pub const SHEET_GAP: f32 = 8;
+
+pub const Origin = struct { x: f32, y: f32 };
+
+/// Phones present dialogs as a floating bottom sheet: centred horizontally,
+/// resting SHEET_GAP above the bottom edge — or above the keyboard while one
+/// is up. A sheet taller than the room left pins to the top instead.
+pub fn sheetOrigin(screen_w: f32, screen_h: f32, w: f32, h: f32, keyboard: f32) Origin {
+    return .{
+        .x = @max(0, (screen_w - w) / 2),
+        .y = @max(0, screen_h - h - @max(0, keyboard) - SHEET_GAP),
+    };
+}
+
+test "regression: phone dialogs sit at the bottom, not floating mid-screen" {
+    const o = sheetOrigin(393, 852, 369, 300, 0);
+    try std.testing.expectEqual(@as(f32, 12), o.x);
+    try std.testing.expectEqual(@as(f32, 852 - 300 - SHEET_GAP), o.y);
+    // Keyboard up: the sheet rides above it.
+    try std.testing.expectEqual(@as(f32, 852 - 300 - 336 - SHEET_GAP), sheetOrigin(393, 852, 369, 300, 336).y);
+    // Taller than the room left: pinned to the top, never off screen.
+    try std.testing.expectEqual(@as(f32, 0), sheetOrigin(393, 852, 369, 900, 0).y);
+}

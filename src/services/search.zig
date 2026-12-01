@@ -2957,6 +2957,7 @@ pub fn renderNsfwModal() void {
         .color_border = .{ .color = theme.colors.danger },
     }));
     defer win.deinit();
+    components.sheet(win);
 
     win.dragAreaSet(dvui.windowHeader("NSFW Warning", "", &state.app.nsfw_confirm_pending));
 

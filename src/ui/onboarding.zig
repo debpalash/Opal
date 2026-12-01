@@ -34,6 +34,7 @@ pub fn render() void {
         .corners = dvui.CornerRect.all(theme.radius.lg),
     }));
     defer win.deinit();
+    components.sheet(win);
 
     win.autoPosition();
     win.autoSize();

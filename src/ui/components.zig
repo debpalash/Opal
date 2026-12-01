@@ -842,11 +842,13 @@ pub fn heroButton(src: std.builtin.SourceLocation, icon: []const u8, label: []co
         .padding = .{ .x = tk.sp_lg, .y = tk.sp_sm, .w = tk.sp_lg + 2, .h = tk.sp_sm },
         .margin = .{ .x = 0, .y = 0, .w = tk.sp_sm, .h = 0 },
         .box_shadow = if (kind == .primary) theme.elevation.sm() else null,
+        // Touch: the hero CTA meets the 44pt tap target (desktop keeps its height).
+        .min_size_content = .{ .w = 0, .h = if (comptime @import("../core/platform_pure.zig").mobile) @import("media_card_pure.zig").TOUCH_TARGET - 2 * tk.sp_sm else 0 },
     });
     bw.processEvents();
     bw.drawBackground();
     {
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5 });
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5, .gravity_y = 0.5 });
         defer row.deinit();
         dvui.icon(@src(), "", icon, .{}, .{
             .color_text = @import("color_compat.zig").wrap(fg),
@@ -866,6 +868,34 @@ pub fn heroButton(src: std.builtin.SourceLocation, icon: []const u8, label: []co
 /// import the theme can use them too).
 pub const dialogOptions = theme.dialogOptions;
 pub const backdropAlpha = theme.backdropAlpha;
+
+/// Phones: present a modal dialog as a floating bottom sheet (thumb reach,
+/// rides above the keyboard) instead of centred mid-screen. Call right after
+/// `dvui.floatingWindow`. Desktop, tablets and landscape-wide windows: no-op.
+pub fn sheet(win: *dvui.FloatingWindowWidget) void {
+    if (comptime !@import("../core/platform_pure.zig").mobile) return;
+    const nav = @import("phone_nav_pure.zig");
+    const screen = dvui.windowRect();
+    if (!nav.usePhoneNav(true, screen.w, screen.h)) return;
+    win.auto_pos = false; // never centre; this helper owns the position
+    const id = win.data().id;
+    const keyboard = @import("shell.zig").host_insets.bottom;
+    if (dvui.firstFrame(id)) {
+        // The first frame is hidden and not written back: park the window
+        // just below the screen so it rises into place instead of popping.
+        const w = if (win.options.min_size_content) |m| m.w else screen.w - 2 * nav.SHEET_GAP;
+        const o = nav.sheetOrigin(screen.w, screen.h, w, 0, keyboard);
+        dvui.dataSet(null, id, "_rect", dvui.Rect{ .x = o.x, .y = screen.h, .w = 0, .h = 0 });
+        return;
+    }
+    const r = &win.data().rect;
+    const o = nav.sheetOrigin(screen.w, screen.h, r.w, r.h, keyboard);
+    if (@abs(r.x - o.x) > 0.5 or @abs(r.y - o.y) > 0.5) {
+        r.x = o.x;
+        r.y = o.y;
+        dvui.refresh(null, @src(), id);
+    }
+}
 
 /// Themed dialog title bar — replaces `dvui.windowHeader`, whose stock bold
 /// entypo cross and centered title ignored Opal's icon set and type ramp.

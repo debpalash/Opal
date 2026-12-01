@@ -92,6 +92,7 @@ pub fn renderRecapCard() void {
         .corners = theme.dims.rad_lg,
     }));
     defer win.deinit();
+    components.sheet(win);
     win.autoPosition();
 
     var title_buf: [200]u8 = undefined;

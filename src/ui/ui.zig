@@ -182,6 +182,7 @@ pub fn renderWorkspaceModals() void {
             .corners = dvui.CornerRect.all(theme.radius.lg),
         }));
         defer win.deinit();
+        components.sheet(win);
         win.dragAreaSet(components.dialogHeader("Save Workspace", &state.app.ws_save_open));
 
         // Fade the dialog content in (dvui floating windows have no built-in
@@ -274,6 +275,7 @@ pub fn renderWorkspaceModals() void {
             .corners = dvui.CornerRect.all(theme.radius.lg),
         }));
         defer win.deinit();
+        components.sheet(win);
         win.dragAreaSet(components.dialogHeader("Load Workspace", &state.app.ws_load_open));
 
         var fade = dvui.animate(@src(), .{ .kind = .alpha, .duration = theme.motionDuration(theme.motion.fast), .easing = theme.motion.enter }, .{ .expand = .both });
