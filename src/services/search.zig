@@ -1102,7 +1102,7 @@ pub fn shutdown() void {
     view_cache.movie = null;
     view_filters = .{};
     size_choice = 0;
-    result_scroll = .{};
+    if (comptime !@import("build_options").headless) result_scroll = .{};
     view_dirty = true;
 }
 
