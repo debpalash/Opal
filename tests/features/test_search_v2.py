@@ -82,9 +82,9 @@ def test_search_v2_native_view():
     omnibox = _between(shell, "fn omnibox(", "fn openOmniboxTarget(")
     top = _between(shell, "fn renderTopNav(", "fn renderPlayerTopNav()")
     refresh = _between(search, "fn refreshSearchView()", "fn renderProviderFacet()")
-    renderer = _between(search, "fn renderUniversalResults()", "fn showResult(")
+    renderer = _between(search, "fn renderUniversalResults(", "fn showResult(")
     row = _between(search, "fn renderCompactRow(", "pub fn ")
-    sources = _between(search, "fn renderSearchSources()", "fn renderUniversalResults()")
+    sources = _between(search, "fn renderSearchSources()", "fn renderUniversalResults(")
     filters = _between(search, "fn renderSearchFilters()", "fn filterChip(")
     return _checked({
         "one shell search field": omnibox.count("dvui.textEntry(") == 1 and top.count("omnibox(narrow);") == 1

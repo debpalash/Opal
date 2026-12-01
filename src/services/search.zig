@@ -1182,7 +1182,7 @@ pub fn invalidateConnectedFeed() void {
     connected_feed_started = false;
 }
 
-pub fn renderSearchContent(comptime hasContentLibrary: fn () bool) enum { results, connect_library } {
+pub fn renderSearchContent(comptime hasContentLibrary: fn () bool, comptime MoviePage: type) enum { results, connect_library } {
     state.app.universal_search = true; // compatibility with saved sessions/API
     if (!state.app.page_shell_enabled) {
         var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
@@ -1248,7 +1248,7 @@ pub fn renderSearchContent(comptime hasContentLibrary: fn () bool) enum { result
         @import("search_preview.zig").stop();
         return .connect_library;
     }
-    renderUniversalResults();
+    renderUniversalResults(MoviePage);
     return .results;
 }
 
@@ -1742,7 +1742,7 @@ fn renderDidYouMean(typed: []const u8) void {
     }
 }
 
-fn renderUniversalResults() void {
+fn renderUniversalResults(comptime MoviePage: type) void {
     const resolver = @import("resolver.zig");
     // Facet changes from this frame update counts and rows together.
     if (view_dirty) refreshSearchView();
@@ -1752,9 +1752,8 @@ fn renderUniversalResults() void {
         defer scroll.deinit();
         var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = dvui.Rect.all(theme.spacing.lg) });
         defer body.deinit();
-        const page = @import("../ui/movie_search.zig");
-        page.header(movie, body.data().contentRect().w);
-        page.sources(movie, view_cache.count, view_cache.loading, view_cache.movie_progress, view_cache.loaded > 0 and view_cache.count == 0, view_cache.generation);
+        MoviePage.header(movie, body.data().contentRect().w);
+        MoviePage.sources(movie, view_cache.count, view_cache.loading, view_cache.movie_progress, view_cache.loaded > 0 and view_cache.count == 0, view_cache.generation);
         for (view_cache.order[0..view_cache.count]) |index| renderCompactRow(index, &view_cache.rows.?[index], &pending);
     } else renderGeneralResults(&pending);
     if (pending) |action| {
@@ -1927,10 +1926,10 @@ pub fn setGalleryContentFilterForTest(filter: search_view.ContentKind) void {
     view_filters.content = filter;
     view_dirty = false;
 }
-pub fn renderGalleryForTest() void {
+pub fn renderGalleryForTest(comptime MoviePage: type) void {
     if (!@import("builtin").is_test) @compileError("gallery renderer API is test-only");
     gallery_text_rows_for_test = 0;
-    renderUniversalResults();
+    renderUniversalResults(MoviePage);
 }
 var gallery_text_rows_for_test: usize = 0;
 pub fn galleryTextRowsForTest() usize {

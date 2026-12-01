@@ -5493,7 +5493,7 @@ test "Native Search gallery offline SDL pixel capture: movie matches reject rema
 test "Native Search gallery offline SDL pixel capture: a poster opens Search and streams only its releases" {
     const workers = @import("../core/workers.zig");
     const search = @import("search.zig");
-    const capture = @import("../ui/native_capture.zig");
+    const visual = @import("search_gallery_native_test.zig");
     const T = std.testing;
     workers.init();
     workers.beginShutdownAndDrain(0);
@@ -5522,21 +5522,10 @@ test "Native Search gallery offline SDL pixel capture: a poster opens Search and
     try T.expectEqual(@as(i32, 300), active_movie.?.id);
     try T.expectEqual(SourceStatus.idle, status_catalog.load(.acquire));
 
-    const Scene = struct {
-        fn hasLibrary() bool {
-            return false;
-        }
-        fn draw() !void {
-            @import("../ui/components.zig").beginFrame();
-            var background = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .color_fill = .{ .color = @import("../ui/theme.zig").colors.bg_app } });
-            defer background.deinit();
-            try std.testing.expectEqual(.results, @import("search.zig").renderSearchContent(hasLibrary));
-        }
-    };
     worker_gen = run_gen.load(.acquire);
     status_torznab.store(.searching, .release);
     is_resolving.store(true, .release);
-    try capture.capture(900, 500, "movie-search-pending", null, Scene.draw, null);
+    try visual.captureMovie(900, 500, "movie-search-pending");
 
     var row: ResolvedItem = .{ .source = .torrent, .seeds = 21, .size_bytes = 3_000_000_000 };
     row.provider = search_view.Provider.init("Cinema index");
@@ -5549,10 +5538,10 @@ test "Native Search gallery offline SDL pixel capture: a poster opens Search and
     copyField(&row.url, &row.url_len, "https://index.example/release/2");
     try T.expect(pushResult(row));
     try T.expectEqual(@as(usize, 2), result_count);
-    try capture.capture(390, 640, "movie-search-streaming", null, Scene.draw, null);
+    try visual.captureMovie(390, 640, "movie-search-streaming");
     finishWorker(&status_torznab, .done);
     try T.expect(!is_resolving.load(.acquire));
-    try capture.capture(900, 500, "movie-search-sources", null, Scene.draw, null);
+    try visual.captureMovie(900, 500, "movie-search-sources");
     clearResults();
     try T.expect(active_movie == null);
     try T.expect(!pushResult(row));
