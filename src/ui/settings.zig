@@ -759,6 +759,7 @@ pub fn renderCheatSheet() void {
         .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
     }));
     defer win.deinit();
+    components.sheet(win);
 
     win.dragAreaSet(components.dialogHeader("Keyboard Shortcuts", &state.app.cheatsheet_open));
 
@@ -929,6 +930,7 @@ pub fn renderDepsModal() void {
         .corners = theme.dims.rad_xl,
     }));
     defer win.deinit();
+    components.sheet(win);
 
     win.dragAreaSet(components.dialogHeader("Setup", &state.app.deps_modal_open));
 
@@ -1339,6 +1341,7 @@ pub fn renderMediaInfo() void {
         .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
     }));
     defer win.deinit();
+    components.sheet(win);
 
     win.dragAreaSet(components.dialogHeader("Media Info", &state.app.media_info_open));
 

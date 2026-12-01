@@ -41,6 +41,7 @@ pub fn renderMetadataDialog() void {
         .corners = theme.dims.rad_lg,
     }));
     defer win.deinit();
+    components.sheet(win);
     win.autoPosition();
     win.autoSize();
     if (@import("builtin").is_test) {

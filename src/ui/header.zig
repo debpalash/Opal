@@ -528,6 +528,7 @@ fn renderStreamKeyPopover() void {
         .corners = dvui.CornerRect.all(theme.radius.lg),
     }));
     defer win.deinit();
+    components.sheet(win);
 
     win.dragAreaSet(components.dialogHeader("Stream Key", &HeaderState.stream_key_open));
 

@@ -152,6 +152,7 @@ pub fn renderPicker() void {
         .corners = dvui.CornerRect.all(theme.radius.lg),
     }));
     defer win.deinit();
+    components.sheet(win);
     if (!at_launch) win.dragAreaSet(components.dialogHeader("Switch profile", &open_flag));
 
     var body = dvui.box(@src(), .{ .dir = .vertical }, .{

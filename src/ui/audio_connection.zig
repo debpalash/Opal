@@ -191,6 +191,7 @@ fn renderPrompt() void {
         .corners = theme.dims.rad_lg,
     }));
     defer win.deinit();
+    components.sheet(win);
     win.autoPosition();
     win.autoSize();
     win.dragAreaSet(components.dialogHeader("Audio output", &open));

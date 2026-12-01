@@ -60,6 +60,13 @@ pub fn touchTextBudget(card_w: f32, max_w: f32, touch: bool) f32 {
     return @max(0, card_w - reserved * actionWidth(true) / actionWidth(false));
 }
 
+/// Lines a wrapped title occupies (1..lines). The footer still reserves
+/// `lines`; only the title box shrinks so the meta line follows it directly.
+pub fn titleLinesUsed(wrapped: []const u8, lines: u8) u8 {
+    const most: usize = @max(1, lines);
+    return @intCast(@min(most, std.mem.count(u8, wrapped, "\n") + 1));
+}
+
 pub fn footerHeight(footer: Footer, metrics: Metrics) f32 {
     const title = metrics.title_line * @as(f32, @floatFromInt(footer.title_lines));
     const meta = metrics.meta_line * @as(f32, @floatFromInt(footer.meta_lines));
@@ -133,4 +140,11 @@ test "columns fill the width and honour bounds" {
     try std.testing.expectEqual(@as(usize, 8), columns(4000, 160, 4, 2, 8).count);
     // Degenerate input never divides by zero.
     try std.testing.expect(columns(0, 0, 4, 1, 4).card_w >= 1);
+}
+
+test "regression: a one-line title leaves no blank line above the meta line" {
+    try std.testing.expectEqual(@as(u8, 1), titleLinesUsed("Heat", 2));
+    try std.testing.expectEqual(@as(u8, 2), titleLinesUsed("The Lord of the\nRings", 2));
+    try std.testing.expectEqual(@as(u8, 2), titleLinesUsed("a\nb\nc", 2));
+    try std.testing.expectEqual(@as(u8, 1), titleLinesUsed("", 0));
 }

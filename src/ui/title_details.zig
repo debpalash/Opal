@@ -169,6 +169,7 @@ pub fn render() void {
         .corners = theme.dims.rad_md,
     }));
     defer win.deinit();
+    components.sheet(win);
     win.dragAreaSet(components.dialogHeader("Details", &open));
     if (!open) {
         resetChecks();
@@ -203,6 +204,12 @@ pub fn render() void {
     var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = dvui.Rect.all(theme.spacing.lg) });
     defer body.deinit();
     renderHero(title);
+    // Phones skip the library/source checks, but the release window is
+    // still the first thing to know about a film ("In theaters since …").
+    if ((comptime @import("../core/platform_pure.zig").mobile) and !isTv()) {
+        const rel = releaseNow();
+        renderReleaseLine(rel.status, rel.dates, rel.fallback, rel.wait);
+    }
     if (isTv() or comptime @import("../core/platform_pure.zig").mobile) {
         if (components.heroButton(@src(), if (isTv()) icons.tvg.lucide.tv else icons.tvg.lucide.search, if (isTv()) "See episodes" else "Find sources", .primary, 0)) {
             open = false;
@@ -295,6 +302,19 @@ fn renderReleaseLine(status: release.Status, dates: release.Dates, fallback: ?re
     text.deinit();
 }
 
+const ReleaseNow = struct { status: release.Status, dates: release.Dates, fallback: ?release.Day, wait: bool };
+
+/// Snapshot of the release worker's result, classified against today.
+fn releaseNow() ReleaseNow {
+    rel_mutex.lock();
+    const dates = rel_dates orelse release.Dates{};
+    const wait = rel_loading;
+    rel_mutex.unlock();
+    const today: release.Day = @intCast(@divFloor(@import("../core/io_global.zig").timestamp(), std.time.s_per_day));
+    const fallback = release.parseDay(film.release_date[0..film.release_date_len]);
+    return .{ .status = release.classify(dates, fallback, today), .dates = dates, .fallback = fallback, .wait = wait };
+}
+
 /// Add to the Wanted list (auto-grab), or — once on it — force a search now.
 fn wantedButton(kind: components.ActionKind) void {
     if (wanted_id) |wid| {
@@ -375,14 +395,9 @@ fn renderAvailability() void {
     // Where the film is in its release window decides the primary action: a
     // film still in theaters is auto-grabbed when a copy appears (with an
     // explicit "Search anyway"); a film on digital is searched first.
-    rel_mutex.lock();
-    const dates = rel_dates orelse release.Dates{};
-    const rel_wait = rel_loading;
-    rel_mutex.unlock();
-    const today: release.Day = @intCast(@divFloor(@import("../core/io_global.zig").timestamp(), std.time.s_per_day));
-    const fallback = release.parseDay(film.release_date[0..film.release_date_len]);
-    const status = release.classify(dates, fallback, today);
-    if (ready.count() == 0) renderReleaseLine(status, dates, fallback, rel_wait);
+    const rel = releaseNow();
+    const status = rel.status;
+    if (ready.count() == 0) renderReleaseLine(status, rel.dates, rel.fallback, rel.wait);
 
     if (loading) {
         components.bodyText(@src(), if (checked_sources) "Searching sources…" else "Checking your library…", theme.colors.text_tertiary);

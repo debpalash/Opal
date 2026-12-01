@@ -413,7 +413,9 @@ fn titleWithInk(text: []const u8, lines: u8, watched: bool) bool {
     const width = parentWidth();
     var wrapped: [520]u8 = undefined;
     const shown = if (lines >= 2) components.twoLineTitle(text, font, width - 4, &wrapped) else text;
-    const h = titleFont().lineHeight() * @as(f32, @floatFromInt(@max(1, lines)));
+    // Size to the lines the title actually wraps to: the card keeps its fixed
+    // footer, so a one-line title's spare line falls below the meta, not between.
+    const h = titleFont().lineHeight() * @as(f32, @floatFromInt(pure.titleLinesUsed(shown, lines)));
     var bw: dvui.ButtonWidget = undefined;
     bw.init(@src(), .{}, .{
         .font = font,
