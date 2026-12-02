@@ -7,7 +7,7 @@ const io = @import("../core/io_global.zig");
 const workers = @import("../core/workers.zig");
 const capture = @import("native_capture.zig");
 const metadata = @import("metadata_dialog.zig");
-const Case = enum { onboarding, workspace_save, workspace_load_empty, workspace_load_populated, metadata_waiting, metadata_populated, title_in_theaters };
+const Case = enum { onboarding, workspace_save, workspace_load_empty, workspace_load_populated, metadata_waiting, metadata_populated };
 var current: Case = .onboarding;
 const files = [_]metadata.FileFixture{
     .{ .name = "Offline.fixture.with.a.very.long.title.2160p.multilingual.audio.and.director.commentary.mkv", .size = 3_000_000_000 },
@@ -34,17 +34,6 @@ fn setup() !void {
     state.app.pending_has_metadata = current == .metadata_populated;
     @memset(&state.app.pending_files_selection, true);
     metadata.setFixtureForTest(.{ .name = "Offline torrent metadata fixture with a long multilingual release title", .files = &files });
-    if (current == .title_in_theaters) {
-        // Theatrical-only film with workers disabled: show the release window
-        // and allow a source retry before the digital release.
-        var film: state.TmdbItem = .{};
-        const fields = .{ .{ &film.title, &film.title_len, "Street Fighter" }, .{ &film.year, &film.year_len, "2026" }, .{ &film.media_type, &film.media_type_len, "movie" }, .{ &film.release_date, &film.release_date_len, "2026-10-16" }, .{ &film.overview, &film.overview_len, "Offline fixture: a film still in theaters with no digital release yet." } };
-        inline for (fields) |f| {
-            @memcpy(f[0][0..f[2].len], f[2]);
-            f[1].* = f[2].len;
-        }
-        @import("../services/tmdb.zig").details_request = film;
-    }
 }
 fn draw() !void {
     // Per-frame id sequences (status pills, section headers) reset like the app loop.
@@ -56,7 +45,6 @@ fn draw() !void {
         .onboarding => @import("onboarding.zig").render(),
         .workspace_save, .workspace_load_empty, .workspace_load_populated => @import("ui.zig").renderWorkspaceModals(),
         .metadata_waiting, .metadata_populated => metadata.renderMetadataDialog(),
-        .title_in_theaters => @import("title_details.zig").render(),
     }
 }
 fn cleanup() void {

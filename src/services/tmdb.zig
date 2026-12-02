@@ -829,18 +829,6 @@ fn resetEpisodeScroll() void {
 /// Keyboard focus: index of the arrow-key-focused card (null = keyboard nav
 /// inactive; the first arrow press lights index 0). UI thread only.
 var grid_focus: ?usize = null;
-// An explicit Details action keeps synopses usable on short/touch screens:
-// the poster hover scrim cannot fit long descriptions inside a small card.
-/// Metadata snapshot consumed by the title dialog on the UI thread.
-pub var details_request: ?state.TmdbItem = null;
-
-pub fn requestDetails(item: *const state.TmdbItem) void {
-    if (!@import("profiles_maturity.zig").allowTmdb(item)) return;
-    details_request = item.*;
-    details_request.?.poster_tex = null;
-    details_request.?.poster_pixels = null;
-}
-
 /// True while the toolbar search box has focus — arrows/Enter belong to the
 /// text field then, not the grid (set each frame in renderSearchInline).
 var search_focused: bool = false;
@@ -1195,10 +1183,10 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
     if (card.endCover()) openOrSearch(item);
 
     // Keep the clickable title within its footer budget. Hover metadata and
-    // Details still expose the complete title if it needs more lines.
+    // The destination shows the complete title.
     if (media_card.title(title, footer.title_lines)) openOrSearch(item);
 
-    // Phones: year on one quiet line; Details and the lists move to a
+    // Phones: year on one quiet line; source/episode and list actions move to a
     // long-press menu (a 44pt action row would not fit a 3-up poster).
     if (!footer.action_row) {
         media_card.meta(item.year[0..@min(item.year_len, item.year.len)], idx + 12000, .secondary);
@@ -1206,7 +1194,7 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
         return;
     }
 
-    // Year, then one explicit Details action and a named,
+    // Year, then the source/episode action and a named,
     // keyboard-accessible action menu — all on one quiet row. The artwork's
     // TV badge already carries the type.
     var row = media_card.actionRow();
@@ -1220,8 +1208,8 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
     const lit = card.hovered() or (dvui.dataGet(null, card_id, "focus_within", bool) orelse false);
     const focus_mark = dvui.lastFocusedIdInFrame();
     const actions_alpha = dvui.alpha(@import("catalog_card_pure.zig").actionAlpha(lit, false));
-    if (media_card.iconAction(@src(), icons.tvg.lucide.info, "Details", idx + 11000, false)) {
-        requestDetails(item);
+    if (media_card.iconAction(@src(), if (isShow(item)) icons.tvg.lucide.tv else icons.tvg.lucide.search, catalogAction(item), idx + 11000, false)) {
+        openOrSearch(item);
     }
     if (@import("builtin").is_test and idx == 0) first_details_bounds_for_test = media_card.last_action_bounds_for_test;
     const more = media_card.moreMenu(idx + 7000);
@@ -1249,7 +1237,7 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
 }
 
 /// Long-press (touch) / right-click menu for compact phone poster cards: the
-/// same Details + list actions the desktop footer row carries.
+/// same primary and list actions the desktop footer row carries.
 fn renderPosterContextMenu(item: *state.TmdbItem, idx: usize, rect: dvui.Rect.Physical) void {
     const ctext = dvui.context(@src(), .{ .rect = rect }, .{ .id_extra = idx + 13000 });
     defer ctext.deinit();
@@ -1261,8 +1249,8 @@ fn renderPosterContextMenu(item: *state.TmdbItem, idx: usize, rect: dvui.Rect.Ph
     });
     defer floating.deinit();
     const touch = media_card.pure.TOUCH_TARGET;
-    if (dvui.menuItemLabel(@src(), "Details", .{}, .{ .id_extra = idx * 4, .expand = .horizontal, .min_size_content = .{ .h = touch - 2 * theme.spacing.md }, .padding = dvui.Rect.all(theme.spacing.md), .color_text = .{ .color = theme.colors.text_primary } }) != null) {
-        requestDetails(item);
+    if (dvui.menuItemLabel(@src(), catalogAction(item), .{}, .{ .id_extra = idx * 4, .expand = .horizontal, .min_size_content = .{ .h = touch - 2 * theme.spacing.md }, .padding = dvui.Rect.all(theme.spacing.md), .color_text = .{ .color = theme.colors.text_primary } }) != null) {
+        openOrSearch(item);
         floating.close();
     }
     const lists = .{ &state.app.tmdb.favorites, &state.app.tmdb.watchlist, &state.app.tmdb.watching };
@@ -1526,21 +1514,14 @@ pub fn stashMovie(item: *const state.TmdbItem) void {
     if (item.id > 0 and item.imdb_id_len > 0) db.movieRememberImdb(item.id, item.imdb_id[0..@min(item.imdb_id_len, item.imdb_id.len)]);
 }
 
-pub fn sendToSearch(item: *state.TmdbItem) void {
-    var query_buf: [256]u8 = std.mem.zeroes([256]u8);
-    const title = safeUtf8(item.title[0..@min(item.title_len, item.title.len)]);
-    const year = item.year[0..@min(item.year_len, item.year.len)];
-    const qlen = if (year.len > 0)
-        std.fmt.bufPrint(&query_buf, "{s} {s}", .{ title, year }) catch return
-    else
-        std.fmt.bufPrint(&query_buf, "{s}", .{title}) catch return;
-    stashMovie(item);
+pub fn sendToSearch(item: *const state.TmdbItem) void {
+    if (!@import("profiles_maturity.zig").allowTmdb(item)) return;
+    if (item.title_len == 0) {
+        state.showToast("This title is missing its name");
+        return;
+    }
     state.navigateToTab(.Search);
-    // Universal (all-source) search — populates resolver.results, which is what
-    // the Search tab's universal view renders. triggerSearch() only fills the
-    // torrent-only buffer, leaving the universal view empty.
-    search.submitQuery(qlen);
-    state.showToast("Searching all sources…");
+    if (isShow(item)) search.submitQuery(item.title[0..item.title_len]) else search.submitMovie(item);
 }
 
 // ══════════════════════════════════════════════════════════
@@ -1682,12 +1663,17 @@ pub fn closeTvDetail() void {
 /// shows, otherwise run a universal search. Used by BOTH the poster and the
 /// title so clicking either part of a TV card shows its episodes.
 pub fn openOrSearch(item: *state.TmdbItem) void {
-    const mt = item.media_type[0..@min(item.media_type_len, item.media_type.len)];
-    if (std.mem.eql(u8, mt, "tv")) {
+    if (isShow(item)) {
         if (@import("profiles_maturity.zig").allowTmdb(item)) openTvDetail(item);
-    } else if (comptime @import("../core/platform_pure.zig").mobile) {
-        if (@import("profiles_maturity.zig").allowTmdb(item)) sendToSearch(item);
-    } else requestDetails(item);
+    } else sendToSearch(item);
+}
+
+fn isShow(item: *const state.TmdbItem) bool {
+    return std.mem.eql(u8, item.media_type[0..item.media_type_len], "tv");
+}
+
+pub fn catalogAction(item: *const state.TmdbItem) []const u8 {
+    return if (isShow(item)) "Episodes" else "Find sources";
 }
 
 fn fetchSeasons(tmdb_id: i32) void {

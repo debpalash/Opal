@@ -1241,7 +1241,6 @@ fn navRowInteract(row: *dvui.BoxWidget) bool {
 // ── Page dispatch ──
 
 pub fn renderPage(r: Route) !void {
-    defer @import("title_details.zig").render();
     switch (r) {
         .player => {
             // Player route: the grid (video/waveform cell) on the left, and — when

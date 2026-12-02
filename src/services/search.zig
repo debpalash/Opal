@@ -873,7 +873,20 @@ pub fn submitQuery(query_text: []const u8) void {
     setSearchScope(.all);
     submitScopedQuery(query_text);
 }
+pub fn submitMovie(movie: *const state.TmdbItem) void {
+    setSearchScope(.movies_tv);
+    view_filters = .{};
+    size_choice = 0;
+    filters_open = false;
+    result_scroll.viewport.y = 0;
+    submitSearch(movie.title[0..movie.title_len], movie);
+}
+
 pub fn submitScopedQuery(query_text: []const u8) void {
+    submitSearch(query_text, null);
+}
+
+fn submitSearch(query_text: []const u8, movie: ?*const state.TmdbItem) void {
     var owned: [1024]u8 = undefined;
     const n = @min(query_text.len, owned.len - 1);
     if (n == 0) return;
@@ -891,6 +904,7 @@ pub fn submitScopedQuery(query_text: []const u8) void {
     // Natural-language / constrained queries also search the user's own library
     // and subtitles (ROADMAP 7.1); bare titles clear those sections.
     if (currentScope() == .all) @import("recall.zig").submit(owned[0..n]) else @import("recall.zig").clear();
+    if (movie) |m| return @import("resolver.zig").resolveMovie(m);
     _ = @import("resolver.zig").resolveScoped(owned[0..n], "auto", currentScope());
 }
 
@@ -1083,6 +1097,13 @@ pub fn shutdown() void {
     is_searching.store(false, .release);
     if (view_cache.rows) |rows| @import("../core/alloc.zig").allocator.free(rows);
     view_cache.rows = null;
+    view_cache.loaded = 0;
+    view_cache.count = 0;
+    view_cache.movie = null;
+    view_filters = .{};
+    size_choice = 0;
+    if (comptime !@import("build_options").headless) result_scroll = .{};
+    view_dirty = true;
 }
 
 pub fn triggerSearch(query_text: []const u8) void {
@@ -1168,7 +1189,7 @@ pub fn invalidateConnectedFeed() void {
     connected_feed_started = false;
 }
 
-pub fn renderSearchContent(comptime hasContentLibrary: fn () bool) enum { results, connect_library } {
+pub fn renderSearchContent(comptime hasContentLibrary: fn () bool, comptime MoviePage: type) enum { results, connect_library } {
     state.app.universal_search = true; // compatibility with saved sessions/API
     if (!state.app.page_shell_enabled) {
         var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
@@ -1234,7 +1255,7 @@ pub fn renderSearchContent(comptime hasContentLibrary: fn () bool) enum { result
         @import("search_preview.zig").stop();
         return .connect_library;
     }
-    renderUniversalResults();
+    renderUniversalResults(MoviePage);
     return .results;
 }
 
@@ -1259,7 +1280,7 @@ pub fn renderShellSearchControls(dense: bool) void {
             cancelPendingMemorySearch();
             @import("resolver.zig").cancel();
         }
-    } else if (view_cache.query_len > 0 and view_cache.loaded == 0) {
+    } else if (view_cache.movie == null and view_cache.query_len > 0 and view_cache.loaded == 0) {
         const retry_clicked = if (dense) searchIconButton(91304, icons.tvg.lucide.@"rotate-ccw", "Retry search", false) else searchButton(91304, "Retry", false);
         if (retry_clicked) submitScopedQuery(view_cache.query[0..view_cache.query_len]);
     }
@@ -1600,6 +1621,8 @@ const ResultAction = struct {
 };
 
 const ViewCache = struct {
+    movie: ?state.TmdbItem = null,
+    movie_progress: @import("resolver.zig").MovieProgress = .{},
     rows: ?[]@import("resolver.zig").ResolvedItem = null,
     projected: [@import("resolver.zig").MAX_RESULTS]search_view.Item = @splat(.{}),
     order: [@import("resolver.zig").MAX_RESULTS]usize = @splat(0),
@@ -1618,9 +1641,12 @@ var view_cache: ViewCache = .{};
 /// performed while the resolver's lifecycle/results locks are held.
 fn refreshSearchView() void {
     const resolver = @import("resolver.zig");
-    if (view_cache.rows == null) view_cache.rows = @import("../core/alloc.zig").allocator.alloc(resolver.ResolvedItem, resolver.MAX_RESULTS) catch return;
-    const snap = resolver.copySearchSnapshot(view_cache.rows.?, view_cache.revision);
+    const new_buffer = view_cache.rows == null;
+    if (new_buffer) view_cache.rows = @import("../core/alloc.zig").allocator.alloc(resolver.ResolvedItem, resolver.MAX_RESULTS) catch return;
+    const snap = resolver.copySearchSnapshot(view_cache.rows.?, if (new_buffer) std.math.maxInt(u64) else view_cache.revision);
     const query_changed = !std.mem.eql(u8, view_cache.query[0..view_cache.query_len], snap.query[0..snap.query_len]);
+    view_cache.movie = snap.movie;
+    view_cache.movie_progress = snap.movie_progress;
     view_cache.loading = snap.loading;
     view_cache.query = snap.query;
     view_cache.query_len = snap.query_len;
@@ -1634,7 +1660,7 @@ fn refreshSearchView() void {
     for (view_cache.rows.?[0..snap.count], 0..) |*item, i| {
         view_cache.projected[i] = resolver.searchView(item);
         if (item.name_len == 0 or (view_cache.nsfw and item.is_nsfw)) continue;
-        if (!currentScope().matches(view_cache.projected[i]) or !search_view.matches(view_cache.projected[i], view_filters)) continue;
+        if ((view_cache.movie == null and !currentScope().matches(view_cache.projected[i])) or !search_view.matches(view_cache.projected[i], view_filters)) continue;
         view_cache.order[view_cache.count] = i;
         view_cache.count += 1;
     }
@@ -1692,7 +1718,9 @@ fn renderSearchSources() void {
         if (sourceBitOf(item)) |bit| source_has.insert(bit);
     };
     renderSourceSummary(source_has);
-    if (view_cache.query_len > 0 and searchButton(91302, "Retry search", false)) resolver.resolve(view_cache.query[0..view_cache.query_len], "auto");
+    if (view_cache.query_len > 0 and searchButton(91302, "Retry search", false)) {
+        if (view_cache.movie) |*movie| submitMovie(movie) else submitScopedQuery(view_cache.query[0..view_cache.query_len]);
+    }
 }
 
 /// "Did you mean" chips from the background operator. A click re-runs the search with
@@ -1722,10 +1750,53 @@ fn renderDidYouMean(typed: []const u8) void {
     }
 }
 
-fn renderUniversalResults() void {
+fn renderUniversalResults(comptime MoviePage: type) void {
     const resolver = @import("resolver.zig");
     // Facet changes from this frame update counts and rows together.
     if (view_dirty) refreshSearchView();
+    var pending: ?ResultAction = null;
+    if (view_cache.movie) |*movie| {
+        var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &result_scroll }, .{ .expand = .both });
+        defer scroll.deinit();
+        var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = dvui.Rect.all(theme.spacing.lg) });
+        defer body.deinit();
+        MoviePage.header(movie, body.data().contentRect().w);
+        MoviePage.sources(movie, view_cache.count, view_cache.loading, view_cache.movie_progress, view_cache.loaded > 0 and view_cache.count == 0, view_cache.generation);
+        for (view_cache.order[0..view_cache.count]) |index| renderCompactRow(index, &view_cache.rows.?[index], &pending);
+    } else renderGeneralResults(&pending);
+    if (pending) |action| {
+        // The selected row is owned by this frame's immutable snapshot.
+        const item = &view_cache.rows.?[action.idx];
+        if (view_cache.movie orelse if (action.movie_index) |index| resolver.searchMovie(&view_cache.rows.?[index]) else null) |movie| {
+            if (!@import("profiles_maturity.zig").allowTmdb(&movie)) return;
+            if (resolver.rowRejected(item)) {
+                state.showToastTyped("This source is blocked. Choose another source.", .err);
+                return;
+            }
+            if (!action.queue) @import("tmdb.zig").stashMovie(&movie);
+        }
+        if (action.queue) {
+            if (!resolver.isRemoteQueueable(item)) {
+                state.showToastTyped("This result cannot be queued. Open it to resolve a usable torrent.", .err);
+                return;
+            }
+            const risk = @import("torrent_risk_pure.zig").assess(item.name[0..item.name_len], @floatFromInt(item.size_bytes));
+            if (item.source == .torrent and risk.risk == .block) {
+                var text: [160]u8 = undefined;
+                state.showToastTyped(std.fmt.bufPrint(&text, "Blocked scam torrent: {s}", .{risk.reason}) catch "Blocked scam torrent", .err);
+            } else {
+                // Same queue target the web's `identity.targets.queue` offers.
+                @import("queue.zig").addToQueue(item.url[0..item.url_len], item.name[0..item.name_len], @tagName(item.source));
+                state.showToast("Added to queue");
+            }
+        } else if (action.source > 0) {
+            const picked = resolver.withSource(item, action.source);
+            resolver.playResolvedItem(&picked);
+        } else resolver.openSearchItem(item);
+    }
+}
+
+fn renderGeneralResults(pending: *?ResultAction) void {
     if (view_cache.rows != null) ensureContentProjection() else content_projection.count = 0;
     var titles: usize = 0;
     var releases: usize = 0;
@@ -1767,39 +1838,7 @@ fn renderUniversalResults() void {
         if (currentScope() != .all and components.actionButton(@src(), "Search all content", .secondary, 0)) changeSearchScope(.all);
         return;
     }
-    var pending: ?ResultAction = null;
-    renderContentGallery(&pending);
-    if (pending) |action| {
-        // The selected row is owned by this frame's immutable snapshot.
-        const item = &view_cache.rows.?[action.idx];
-        if (action.movie_index) |index| {
-            const movie = resolver.searchMovie(&view_cache.rows.?[index]);
-            if (!@import("profiles_maturity.zig").allowTmdb(&movie)) return;
-            if (resolver.rowRejected(item)) {
-                state.showToastTyped("This source is blocked. Choose another source.", .err);
-                return;
-            }
-            if (!action.queue) @import("tmdb.zig").stashMovie(&movie);
-        }
-        if (action.queue) {
-            if (!resolver.isRemoteQueueable(item)) {
-                state.showToastTyped("This result cannot be queued. Open it to resolve a usable torrent.", .err);
-                return;
-            }
-            const risk = @import("torrent_risk_pure.zig").assess(item.name[0..item.name_len], @floatFromInt(item.size_bytes));
-            if (item.source == .torrent and risk.risk == .block) {
-                var text: [160]u8 = undefined;
-                state.showToastTyped(std.fmt.bufPrint(&text, "Blocked scam torrent: {s}", .{risk.reason}) catch "Blocked scam torrent", .err);
-            } else {
-                // Same queue target the web's `identity.targets.queue` offers.
-                @import("queue.zig").addToQueue(item.url[0..item.url_len], item.name[0..item.name_len], @tagName(item.source));
-                state.showToast("Added to queue");
-            }
-        } else if (action.source > 0) {
-            const picked = resolver.withSource(item, action.source);
-            resolver.playResolvedItem(&picked);
-        } else resolver.openSearchItem(item);
-    }
+    renderContentGallery(pending);
 }
 
 const search_content = @import("search_content_pure.zig");
@@ -1870,6 +1909,7 @@ pub fn setGalleryFixtureForTest(rows: []const @import("resolver.zig").ResolvedIt
     }
     view_cache.query_len = @min(query.len, view_cache.query.len);
     @memcpy(view_cache.query[0..view_cache.query_len], query[0..view_cache.query_len]);
+    view_cache.movie = null;
     view_cache.loading = false;
     view_cache.nsfw = false;
     view_cache.revision +%= 1;
@@ -1894,10 +1934,10 @@ pub fn setGalleryContentFilterForTest(filter: search_view.ContentKind) void {
     view_filters.content = filter;
     view_dirty = false;
 }
-pub fn renderGalleryForTest() void {
+pub fn renderGalleryForTest(comptime MoviePage: type) void {
     if (!@import("builtin").is_test) @compileError("gallery renderer API is test-only");
     gallery_text_rows_for_test = 0;
-    renderUniversalResults();
+    renderUniversalResults(MoviePage);
 }
 var gallery_text_rows_for_test: usize = 0;
 pub fn galleryTextRowsForTest() usize {

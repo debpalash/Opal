@@ -82,9 +82,9 @@ def test_search_v2_native_view():
     omnibox = _between(shell, "fn omnibox(", "fn openOmniboxTarget(")
     top = _between(shell, "fn renderTopNav(", "fn renderPlayerTopNav()")
     refresh = _between(search, "fn refreshSearchView()", "fn renderProviderFacet()")
-    renderer = _between(search, "fn renderUniversalResults()", "fn showResult(")
+    renderer = _between(search, "fn renderUniversalResults(", "fn showResult(")
     row = _between(search, "fn renderCompactRow(", "pub fn ")
-    sources = _between(search, "fn renderSearchSources()", "fn renderUniversalResults()")
+    sources = _between(search, "fn renderSearchSources()", "fn renderUniversalResults(")
     filters = _between(search, "fn renderSearchFilters()", "fn filterChip(")
     return _checked({
         "one shell search field": omnibox.count("dvui.textEntry(") == 1 and top.count("omnibox(narrow);") == 1
@@ -118,7 +118,7 @@ def test_search_v2_native_view():
         "safe torrent queue": "torrent_risk_pure.zig" in renderer and "risk.risk == .block" in renderer and "addToQueue(" in renderer,
         "stable result widget identities": "resolver.actionKey(item)" in row and ".id_extra = row_key" in row,
         "progress cancellation and retry": '@import("resolver.zig").cancel()' in controls and '"Retry search"' in sources
-            and "resolver.resolve(view_cache.query" in sources,
+            and "submitMovie(movie) else submitScopedQuery(view_cache.query" in sources,
         "real torrent row metadata": "meta_pure.metaLine(" in row and all(field in row for field in (".quality = item.quality", ".size_bytes = item.size_bytes", ".seeds = item.seeds", ".leech = item.leech")),
         "reader/details actions retained": "card.primary.label()" in row and all(verb in row for verb in (".open =>", ".read =>", ".details, .open_audio =>")),
         "native queue follows shared action policy": "const queueable = card.targets.queue" in search and "resolver.identityCard(item)" in search and "if (!resolver.isRemoteQueueable(item))" in renderer,

@@ -1007,7 +1007,7 @@ def test_onboarding_first_run():
         "still replayable": "pub fn replay()" in ob,
         "opens a local file": "triggerFileOpen()" in ob,
         "browses the catalog": "Browse movies & TV" in ob,
-        "offers sources on the title": "installStarterPack()" in _src("src/ui/title_details.zig"),
+        "offers sources on the title": "installStarterPack()" in _src("src/ui/movie_search.zig"),
     }
     missing = [k for k, v in checks.items() if not v]
     if missing:

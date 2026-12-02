@@ -86,6 +86,9 @@ fn renderSize(width: u32, height: u32, rows: []const resolver.ResolvedItem, movi
     var window = try dvui.Window.init(@src(), alloc, backend.backend(), .{});
     defer window.deinit();
     @import("../ui/theme.zig").markUiThread();
+    const saved_scope = search.currentScope();
+    defer search.setSearchScope(saved_scope);
+    search.setSearchScope(.all);
     search.setGalleryFixtureForTest(rows, "Arrival");
     if (movies_only) search.setGalleryContentFilterForTest(.movies);
     // Parent-owned workers must finish before their GPU storage is destroyed.
@@ -94,6 +97,7 @@ fn renderSize(width: u32, height: u32, rows: []const resolver.ResolvedItem, movi
     defer alloc.destroy(projection);
     const indices = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
     content.projectInto(rows, &indices, projection);
+    var keyboard_focus_ok = true;
     for (0..if (movies_only) @as(usize, 6) else 4) |frame| {
         try window.begin(capture_time_base + @as(i128, @intCast(frame + 1)) * 16_666_667);
         errdefer {
@@ -124,7 +128,7 @@ fn renderSize(width: u32, height: u32, rows: []const resolver.ResolvedItem, movi
             if (recording) picture.stop();
             picture.deinit();
         };
-        search.renderGalleryForTest();
+        search.renderGalleryForTest(@import("../ui/movie_search.zig"));
         window.endRendering(.{});
         picture.stop();
         recording = false;
@@ -161,11 +165,15 @@ fn renderSize(width: u32, height: u32, rows: []const resolver.ResolvedItem, movi
             search.deinitGallery();
         }
         _ = try window.end(.{});
-        if (frame == 2 or frame == 3) try std.testing.expect(window.subwindows.focused().?.focused_widget_id != null);
+        if (frame == 2 or frame == 3) keyboard_focus_ok = keyboard_focus_ok and window.subwindows.focused().?.focused_widget_id != null;
     }
+    try std.testing.expect(keyboard_focus_ok);
 }
 
 test "Native Search performance offline warmed maximum gallery scroll frames" {
+    const saved_scope = search.currentScope();
+    defer search.setSearchScope(saved_scope);
+    search.setSearchScope(.all);
     const rows = try alloc.alloc(resolver.ResolvedItem, resolver.MAX_RESULTS);
     defer alloc.free(rows);
     for (rows, 0..) |*row, index| {
@@ -210,7 +218,7 @@ test "Native Search performance offline warmed maximum gallery scroll frames" {
                 _ = try window.addEventMouseWheel(if (frame % 60 < 30) -120 else 120, .vertical, null);
             }
             @import("../ui/theme.zig").setTheme();
-            search.renderGalleryForTest();
+            search.renderGalleryForTest(@import("../ui/movie_search.zig"));
             window.endRendering(.{});
             if (frame == 12) {
                 try std.testing.expect(search.galleryScrollForTest() > 0);
@@ -242,4 +250,19 @@ test "Native Search gallery offline SDL pixel capture" {
             workers.finishShutdown();
         }
     }
+}
+
+pub fn captureMovie(width: u32, height: u32, name: []const u8) !void {
+    const Scene = struct {
+        fn hasLibrary() bool {
+            return false;
+        }
+        fn draw() !void {
+            @import("../ui/components.zig").beginFrame();
+            var background = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .color_fill = .{ .color = @import("../ui/theme.zig").colors.bg_app } });
+            defer background.deinit();
+            try std.testing.expectEqual(.results, search.renderSearchContent(hasLibrary, @import("../ui/movie_search.zig")));
+        }
+    };
+    try @import("../ui/native_capture.zig").capture(width, height, name, null, Scene.draw, null);
 }

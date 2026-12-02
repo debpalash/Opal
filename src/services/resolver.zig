@@ -237,6 +237,7 @@ pub fn clearResults() void {
     lifecycle_mutex.lock();
     defer lifecycle_mutex.unlock();
     cancelLocked();
+    active_movie = null;
     results_mutex.lock();
     defer results_mutex.unlock();
     result_count = 0;
@@ -413,6 +414,18 @@ pub fn resolveTracked(query: []const u8, intent: []const u8) u32 {
 const SearchScope = @import("search_scope_pure.zig").Scope;
 var active_scope: SearchScope = .all; // guarded by lifecycle_mutex
 pub fn resolveScoped(query: []const u8, intent: []const u8, scope: SearchScope) u32 {
+    return startResolve(query, intent, scope, null);
+}
+
+// Owned under lifecycle_mutex. Workers publish only to their own generation.
+var active_movie: ?state.TmdbItem = null;
+var movie_cancelled = false;
+
+pub fn resolveMovie(movie: *const state.TmdbItem) void {
+    _ = startResolve(movie.title[0..movie.title_len], "movie", .movies_tv, movie);
+}
+
+fn startResolve(query: []const u8, intent: []const u8, scope: SearchScope, movie: ?*const state.TmdbItem) u32 {
     if (query.len == 0 and !std.mem.eql(u8, intent, "connected")) return run_gen.load(.acquire);
     // A run transition and every live worker publication share this lock. A
     // generation check without the lock has a TOCTOU window: an old worker can
@@ -428,6 +441,12 @@ pub fn resolveScoped(query: []const u8, intent: []const u8, scope: SearchScope) 
     const this_run = run_gen.fetchAdd(1, .acq_rel) +% 1;
     resolver_cache_scope = currentCacheScope();
     active_scope = scope;
+    active_movie = if (movie) |m| m.* else null;
+    if (active_movie) |*m| {
+        m.poster_tex = null;
+        m.poster_pixels = null;
+    }
+    movie_cancelled = false;
 
     // Save query — normalize "season X episode Y" → "SXXEYY"
     var norm_buf: [256]u8 = undefined;
@@ -499,6 +518,11 @@ pub fn resolveScoped(query: []const u8, intent: []const u8, scope: SearchScope) 
     status_catalog.store(if (qlen > 0 and scope.allowsBackend("tmdb")) .searching else .idle, .release);
     status_plex.store(if (scope.allowsBackend("plex")) .searching else .idle, .release);
     status_plugins.store(if (qlen > 0 and scope.allowsBackend("plugin")) .searching else .idle, .release);
+
+    if (movie != null) {
+        // The poster supplies the catalog identity. Only ask for film sources.
+        for ([_]*std.atomic.Value(SourceStatus){ &status_catalog, &status_nasa, &status_commons, &status_eztv }) |status| status.store(.idle, .release);
+    }
 
     // Fire every backend in parallel through the process-owned supervisor.
     // Superseded waves may overlap briefly, so the global admission cap also
@@ -659,7 +683,16 @@ pub fn actionKey(item: *const ResolvedItem) u64 {
     return if (key == 0) 1 else key;
 }
 
+pub const MovieProgress = struct {
+    checked: usize = 0,
+    total: usize = 0,
+    partial: bool = false,
+    cancelled: bool = false,
+};
+
 pub const SearchSnapshot = struct {
+    movie: ?state.TmdbItem = null,
+    movie_progress: MovieProgress = .{},
     changed: bool,
     count: usize,
     generation: u32,
@@ -679,6 +712,17 @@ pub fn copySearchSnapshot(out: []ResolvedItem, known_revision: u64) SearchSnapsh
         .revision = results_revision,
         .loading = is_resolving.load(.acquire),
     };
+    snapshot.movie = active_movie;
+    snapshot.movie_progress.cancelled = movie_cancelled;
+    if (active_movie != null) {
+        for ([_]*std.atomic.Value(SourceStatus){ &status_local, &status_jf, &status_plex, &status_stremio, &status_yts, &status_torrent, &status_torznab, &status_plugins, &status_archive }) |status| {
+            const outcome = status.load(.acquire);
+            if (outcome == .idle) continue;
+            snapshot.movie_progress.total += 1;
+            if (outcome != .searching) snapshot.movie_progress.checked += 1;
+            if (sourceStatusIsFailure(outcome)) snapshot.movie_progress.partial = true;
+        }
+    }
     snapshot.query_len = @min(resolver_query_len, snapshot.query.len);
     @memcpy(snapshot.query[0..snapshot.query_len], resolver_query[0..snapshot.query_len]);
     if (snapshot.changed) @memcpy(out[0..snapshot.count], results[0..snapshot.count]);
@@ -835,6 +879,7 @@ pub fn cancelExpected(expected: u32) bool {
 }
 
 fn cancelLocked() void {
+    movie_cancelled = active_movie != null;
     _ = run_gen.fetchAdd(1, .acq_rel);
     is_resolving.store(false, .release);
     resetSearchingStatuses();
@@ -908,7 +953,6 @@ pub const Sink = struct {
     query: []const u8 = "",
     cancel: ?bounded_process.CancelEpoch = null,
     intent: []const u8 = "auto",
-    film: ?*const state.TmdbItem = null,
 };
 
 /// Sink for THIS thread. null = the live results the UI renders.
@@ -1033,76 +1077,10 @@ pub fn searchTorrentsPrivate(query: []const u8, out: []ResolvedItem) usize {
     return sink.count;
 }
 
-/// A title lookup owns its result sink, so opening or closing a film never
-/// replaces the Search page or supersedes a remote client's search.
-pub const FilmBackend = enum {
-    local,
-    jellyfin,
-    plex,
-    stremio,
-    yts,
-    indexers,
-    torznab,
-    plugins,
-    archive,
-
-    pub fn enabled(b: FilmBackend) bool {
-        return switch (b) {
-            .local => sourceOn(.local),
-            .jellyfin => sourceOn(.jellyfin) and @import("jellyfin.zig").connectionSnapshot().connected,
-            .plex => @import("plex.zig").connectionSnapshot().server_len > 0,
-            .stremio, .archive => sourceOn(.stremio),
-            .yts, .indexers, .torznab => sourceOn(.torrent),
-            .plugins => true,
-        };
-    }
-};
-
-pub const FilmOffer = struct { item: ?ResolvedItem = null, failed: bool = false };
-
-pub fn filmOffer(backend: FilmBackend, film: *const state.TmdbItem, cancellation: bounded_process.CancelEpoch) FilmOffer {
-    if (cancellation.fired()) return .{};
-    const title = film.title[0..film.title_len];
-    if (title.len == 0) return .{};
-    const rows = alloc.alloc(ResolvedItem, 24) catch return .{ .failed = true };
-    defer alloc.free(rows);
-    var sink: Sink = .{ .items = rows, .query = title, .cancel = cancellation, .intent = "movie", .film = film };
-    // Called only on a dedicated worker, independently of the live resolver.
-    thread_sink = &sink;
-    defer thread_sink = null;
-    worker_reported = .done;
-    worker_produced = false;
-    var q: [256]u8 = @splat(0);
-    @memcpy(q[0..title.len], title);
-    const imdb = film.imdb_id[0..film.imdb_id_len];
-    switch (backend) {
-        .local => resolveLocalFiles(q, title.len),
-        .jellyfin => resolveJellyfin(q, title.len),
-        .plex => resolvePlex(q, title.len),
-        .stremio => {
-            if (imdb.len == 0) {
-                resolveStremio(q, title.len);
-            } else {
-                const stremio = @import("stremio.zig");
-                var buffer: [stremio.installed_addons.len]stremio.Addon = undefined;
-                _ = queryStremioAddons(stremio.readInstalledAddons(&buffer), &.{"movie"}, imdb);
-            }
-        },
-        .yts => resolveYts(q, title.len),
-        .indexers => resolveTorrentsNova2(q, title.len),
-        .torznab => resolveTorznab(q, title.len),
-        .plugins => resolveInstalledPlugins(q, title.len),
-        .archive => resolveArchive(q, title.len),
-    }
-    if (sink.count > 0) return .{ .item = sink.items[0] };
-    return .{ .failed = sourceStatusIsFailure(worker_reported) };
-}
-
-/// Native Search opens movie metadata inside the same dialog as Browse.
 pub fn openSearchItem(row: *const ResolvedItem) void {
     if (row.source != .tmdb or !std.mem.eql(u8, row.catalog_kind[0..row.catalog_kind_len], "movie")) return playResolvedItem(row);
     const movie = searchMovie(row);
-    @import("tmdb.zig").requestDetails(&movie);
+    @import("tmdb.zig").sendToSearch(&movie);
 }
 
 pub fn searchMovie(row: *const ResolvedItem) state.TmdbItem {
@@ -1175,7 +1153,6 @@ fn pushResult(item: ResolvedItem) bool {
     if (thread_sink) |s| {
         // Private buffer, single owner: no lock, and no contention with the UI
         // thread reading `results` every frame.
-        if (s.film) |movie| if (!filmMatches(movie, &item)) return false;
         const accepted = pushInto(s.items, &s.count, &s.from_cache, item, s.query);
         if (accepted) worker_produced = true;
         return accepted;
@@ -1187,13 +1164,16 @@ fn pushResult(item: ResolvedItem) bool {
     lifecycle_mutex.lock();
     defer lifecycle_mutex.unlock();
     if (thread_sink == null and worker_gen != run_gen.load(.acquire)) return false;
-    if (!active_scope.matches(searchView(&item))) return false;
+    if (active_movie) |*movie| {
+        if (!filmMatches(movie, &item)) return false;
+    } else if (!active_scope.matches(searchView(&item))) return false;
     results_mutex.lock();
     defer results_mutex.unlock();
     const accepted = pushInto(&results, &result_count, &results_from_cache, item, "");
     if (accepted) {
         worker_produced = true;
         results_revision +%= 1;
+        if (active_movie != null) state.wakeUi();
     }
     return accepted;
 }
@@ -1224,8 +1204,8 @@ fn pushInto(
     var scored_item = item;
     const match_info = computeMatchAgainst(scored_item, query);
     // An IMDb-identified stream may be labelled only "1080p". It already
-    // passed the title dialog's identity check before entering this sink.
-    if (match_info.match_pct == 0 and !(thread_sink != null and thread_sink.?.film != null)) return false;
+    // passed the selected film's identity check before entering this sink.
+    if (match_info.match_pct == 0 and !(thread_sink == null and active_movie != null)) return false;
 
     const search_query = if (query.len > 0) query else resolver_query[0..resolver_query_len];
     copyField(&scored_item.preference_query, &scored_item.preference_query_len, search_query);
@@ -4496,6 +4476,27 @@ fn resolveImdbId(
     return imdb_len;
 }
 
+fn selectedMovieImdb(movie: *const state.TmdbItem, buf: *[16]u8) []const u8 {
+    if (movie.imdb_id_len > 0) return movie.imdb_id[0..movie.imdb_id_len];
+    const api = @import("tmdb_api.zig");
+    const known = @import("../core/db.zig").movieImdbId(movie.id, buf);
+    if (known.len > 0) return known;
+    const key = state.app.tmdb.api_key[0..state.app.tmdb.api_key_len];
+    if (key.len == 0) return api.resolveImdb(.movie, movie.id, movie.title[0..movie.title_len], buf);
+    const listed = api.knownImdb(.movie, movie.id, buf);
+    if (listed.len > 0) return listed;
+    var path_buf: [96]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "/3/movie/{d}/external_ids", .{movie.id}) catch return "";
+    @import("../core/rate_limit.zig").acquire("tmdb", 3.0);
+    const body = api.tmdbApiOwned(path, key, 16 * 1024) orelse {
+        noteWorkerOutcome(.transport_failed);
+        return "";
+    };
+    defer alloc.free(body);
+    const id = @import("omdb_pure.zig").extractImdbId(body) orelse return "";
+    return @import("omdb_pure.zig").normalizeImdbId(id, buf) orelse "";
+}
+
 fn resolveStremio(query_buf: [256]u8, qlen: usize) void {
     defer finishWorker(&status_stremio, .done);
 
@@ -4508,6 +4509,28 @@ fn resolveStremio(query_buf: [256]u8, qlen: usize) void {
     if (addons.len == 0) {
         noteWorkerOutcome(.unavailable);
         return;
+    }
+
+    if (thread_sink == null) {
+        lifecycle_mutex.lock();
+        const film = if (worker_gen == run_gen.load(.acquire)) active_movie else null;
+        lifecycle_mutex.unlock();
+        if (film) |movie| {
+            var imdb_buf: [16]u8 = undefined;
+            const imdb = selectedMovieImdb(&movie, &imdb_buf);
+            if (imdb.len == 0) return;
+            // Enrich only this wave, before its addon rows are checked. A stream
+            // named just "1080p" is a match when its request used this film's ID.
+            lifecycle_mutex.lock();
+            if (worker_gen != run_gen.load(.acquire)) {
+                lifecycle_mutex.unlock();
+                return;
+            }
+            copyField(&active_movie.?.imdb_id, &active_movie.?.imdb_id_len, imdb);
+            lifecycle_mutex.unlock();
+            _ = queryStremioAddons(addons, &.{"movie"}, imdb);
+            return;
+        }
     }
 
     const query = query_buf[0..qlen];
@@ -5444,4 +5467,82 @@ pub fn requestScopeForTest() SearchScope {
 
 pub fn rankForTest(item: ResolvedItem, query: []const u8) u32 {
     return computeMatchAgainst(item, query).score;
+}
+
+test "Native Search gallery offline SDL pixel capture: movie matches reject remakes and series" {
+    const testing = std.testing;
+    var movie: state.TmdbItem = .{};
+    @memcpy(movie.title[0..4], "Dune");
+    movie.title_len = 4;
+    @memcpy(movie.year[0..4], "2021");
+    movie.year_len = 4;
+
+    var row: ResolvedItem = .{ .source = .jellyfin, .year = 1984, .jf_item_id_len = 1 };
+    @memcpy(row.name[0..4], "Dune");
+    row.name_len = 4;
+    @memcpy(row.catalog_kind[0..5], "Movie");
+    row.catalog_kind_len = 5;
+    try testing.expect(!filmMatches(&movie, &row));
+    row.year = 2021;
+    try testing.expect(filmMatches(&movie, &row));
+    @memcpy(row.catalog_kind[0..6], "Series");
+    row.catalog_kind_len = 6;
+    try testing.expect(!filmMatches(&movie, &row));
+}
+
+test "Native Search gallery offline SDL pixel capture: a poster opens Search and streams only its releases" {
+    const workers = @import("../core/workers.zig");
+    const search = @import("search.zig");
+    const visual = @import("search_gallery_native_test.zig");
+    const T = std.testing;
+    workers.init();
+    workers.beginShutdownAndDrain(0);
+    defer workers.finishShutdown();
+    logs.logs_allocator = alloc;
+    defer logs.deinit();
+    const previous_scope = search.currentScope();
+    defer search.setSearchScope(previous_scope);
+    const previous_shell = state.app.page_shell_enabled;
+    state.app.page_shell_enabled = true;
+    defer state.app.page_shell_enabled = previous_shell;
+    defer clearResults();
+    defer search.shutdown();
+    var film: state.TmdbItem = .{ .id = 300, .rating = 6.4 };
+    copyField(&film.title, &film.title_len, "Street Fighter");
+    copyField(&film.year, &film.year_len, "2026");
+    copyField(&film.media_type, &film.media_type_len, "movie");
+    copyField(&film.genre_text, &film.genre_text_len, "Action, Adventure");
+    copyField(&film.overview, &film.overview_len, "Ryu and Ken return to the World Warrior Tournament.");
+    // Discovery must start even if the release metadata is absent or future.
+    copyField(&film.release_date, &film.release_date_len, "2099-01-01");
+    @import("tmdb.zig").openOrSearch(&film);
+    state.applyPendingNav();
+    try T.expectEqual(.search, state.app.router.current);
+    try T.expectEqualStrings("Street Fighter", std.mem.sliceTo(&search.search_buf, 0));
+    try T.expectEqual(@as(i32, 300), active_movie.?.id);
+    try T.expectEqual(SourceStatus.idle, status_catalog.load(.acquire));
+
+    worker_gen = run_gen.load(.acquire);
+    status_torznab.store(.searching, .release);
+    is_resolving.store(true, .release);
+    try visual.captureMovie(900, 500, "movie-search-pending");
+
+    var row: ResolvedItem = .{ .source = .torrent, .seeds = 21, .size_bytes = 3_000_000_000 };
+    row.provider = search_view.Provider.init("Cinema index");
+    copyField(&row.name, &row.name_len, "Street.Fighter.1994.1080p");
+    copyField(&row.url, &row.url_len, "https://index.example/release/1");
+    try T.expect(!pushResult(row));
+    copyField(&row.name, &row.name_len, "Street.Fighter.2026.1080p.WEB");
+    try T.expect(pushResult(row));
+    copyField(&row.name, &row.name_len, "Street.Fighter.2026.2160p.HDR");
+    copyField(&row.url, &row.url_len, "https://index.example/release/2");
+    try T.expect(pushResult(row));
+    try T.expectEqual(@as(usize, 2), result_count);
+    try visual.captureMovie(390, 640, "movie-search-streaming");
+    finishWorker(&status_torznab, .done);
+    try T.expect(!is_resolving.load(.acquire));
+    try visual.captureMovie(900, 500, "movie-search-sources");
+    clearResults();
+    try T.expect(active_movie == null);
+    try T.expect(!pushResult(row));
 }
