@@ -2971,7 +2971,7 @@ pub fn playDirect(request: PlaybackRequest) void {
     const p = state.app.players.items[state.app.active_player_idx];
     p.provider = .mpv;
 
-    if (request.mode == .replace) {
+    const loading_metadata = if (request.mode == .replace) blk: {
         var metadata = owned_direct_metadata orelse state.takePendingPlay();
         owned_direct_metadata = null;
         if (metadata.title_len == 0 and metadata.art_len == 0) {
@@ -2983,8 +2983,8 @@ pub fn playDirect(request: PlaybackRequest) void {
             @memcpy(metadata.extra[0..metadata.extra_len], request.subtitle[0..metadata.extra_len]);
             metadata.kind = @import("../core/loading_pure.zig").MediaKind.other.toInt();
         }
-        state.applyPendingPlay(p, metadata);
-    }
+        break :blk metadata;
+    } else null;
 
     const link_health = @import("link_health.zig");
     const candidates = [_][]const u8{ request.url, request.fallback_url, request.fallback_url_2 };
@@ -3002,6 +3002,7 @@ pub fn playDirect(request: PlaybackRequest) void {
     }
     const order = link_health.pure.orderedCandidates(statuses, present);
 
+    const previous_serial = p.load_serial;
     p.load(.{
         .browser_handoff = request.browser_handoff,
         .audio_only = request.audio_only,
@@ -3018,6 +3019,9 @@ pub fn playDirect(request: PlaybackRequest) void {
         .headers = request.headers,
         .prepared_header_fields = request.prepared_header_fields,
     });
+    if (loading_metadata) |metadata| {
+        if (p.load_serial != previous_serial) state.applyPendingPlay(p, metadata);
+    }
 
     if (request.mode == .replace) {
         p.source_search_query_len = @min(request.source_search_query.len, p.source_search_query.len);

@@ -1699,9 +1699,9 @@ pub fn chromeOpacityNow() f32 {
 pub fn renderLiquidGlassOverlay() void {
     if (!state.app.show_cell_overlay or state.app.players.items.len <= state.app.active_player_idx) return;
 
-    const show_media_title = footer_pure.showMediaTitleInControls(@import("builtin").os.tag == .macos);
     const active_p = state.app.players.items[state.app.active_player_idx];
     if (active_p.provider != .mpv) return;
+    const show_media_title = !active_p.is_loading and footer_pure.showMediaTitleInControls(@import("builtin").os.tag == .macos);
 
     // Hide transport/badges when no media: no texture, no torrent, no URL loaded.
     const has_media = active_p.texture != null or active_p.torrent_is_ready or active_p.current_torrent_id >= 0 or active_p.current_url_len > 0 or active_p.is_loading;

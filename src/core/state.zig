@@ -1949,6 +1949,7 @@ pub fn applyPendingPlay(p: *MediaPlayer, metadata: PendingPlay) void {
     p.catalog_played_seconds = 0;
     p.catalog_sample_ms = 0;
     p.catalog_sample_pos = 0;
+    p.loading_metadata_serial = p.load_serial;
 }
 
 /// Show a toast notification for 3 seconds.

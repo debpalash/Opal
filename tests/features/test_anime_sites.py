@@ -23,8 +23,8 @@ def test_anime_process_containment():
         "no raw Child lifecycle remains": "Child.init" not in anime,
         "fetch sites routed through seam": fetch_sites > 0
             and "return reliable_fetch.fetch(url, output" in anime,
-        "Jikan search is deadline + generation bounded": "boundedSearchCurl(" in search
-            and "my_gen" in search
+        "Jikan search is deadline + generation bounded": "searchWithFetch(job, boundedSearchCurl," in search
+            and "get(url, buf, 10, my_gen)" in search
             and ".cancel_epoch = searchEpoch(generation)" in anime
             and "search_request.generation" in anime,
         "predictable Jikan temp file removed": "jikan_{d}.json" not in anime

@@ -585,6 +585,7 @@ pub const MediaPlayer = struct {
     // the plain hourglass + path text it always showed.
     loading_title: [128]u8 = std.mem.zeroes([128]u8),
     loading_title_len: usize = 0,
+    loading_metadata_serial: ?u64 = null,
     /// TMDB path fragment OR a full cover URL — resolved by
     /// core/loading_pure.posterUrl so every source can show art here.
     loading_art: [256]u8 = std.mem.zeroes([256]u8),
@@ -733,6 +734,69 @@ pub const MediaPlayer = struct {
         _ = poster.uploadIfReady(&self.np_art_pixels, self.np_art_w, self.np_art_h, &self.np_art_tex);
         if (self.np_art_tex == null and !self.np_art_fetching and self.np_art_pixels == null)
             poster.fetchAsync(art, &self.np_art_pixels, &self.np_art_w, &self.np_art_h, &self.np_art_fetching);
+    }
+
+    /// Torrent playback hands mpv a proxy URL. Use the selected file or the
+    /// torrent's name to identify the media on both sides of that handoff.
+    fn torrentDisplayTitle(self: *const MediaPlayer, out: []u8) ?[]const u8 {
+        const release = @import("../services/release_name_pure.zig");
+        const session = state.torrentSession();
+        const source = self.source_url[0..self.source_url_len];
+        const is_magnet = std.mem.startsWith(u8, source, "magnet:");
+        var name_buf: [release.MAX_NAME]u8 = @splat(0);
+        if (self.selected_file_idx >= 0) {
+            c.mpv.torrent_get_file_name(session, self.current_torrent_id, self.selected_file_idx, &name_buf, name_buf.len);
+        }
+        var name: []const u8 = std.mem.sliceTo(&name_buf, 0);
+        if (name.len == 0 and is_magnet) name = release.nameFromSource(source, &name_buf);
+        if (name.len == 0 and self.has_metadata) {
+            c.mpv.torrent_get_name(session, self.current_torrent_id, &name_buf, name_buf.len);
+            name = std.mem.sliceTo(&name_buf, 0);
+        }
+        if (name.len == 0 and !is_magnet) name = release.nameFromSource(source, &name_buf);
+        return if (name.len > 0) release.playbackTitle(name, out) else null;
+    }
+
+    /// Display source names before mpv has opened the media.
+    pub fn loadingSourceTitle(self: *const MediaPlayer, out: []u8) []const u8 {
+        if (self.current_torrent_id >= 0) return self.torrentDisplayTitle(out) orelse "Torrent stream";
+
+        const label = self.loading_label[0..self.loading_label_len];
+        if (label.len == 0) return "Loading";
+        const url = self.current_url[0..self.current_url_len];
+        // Recover the basename when the stored label clipped a long local path.
+        const name = if (std.mem.startsWith(u8, url, label) and
+            @import("watch_history_pure.zig").classifyLink(url) != .remote) url else label;
+        return @import("../core/display_name_pure.zig").clean(out, name);
+    }
+
+    pub fn hasLoadingMetadata(self: *const MediaPlayer) bool {
+        return self.loading_metadata_serial == self.load_serial;
+    }
+
+    pub fn playbackDisplayTitle(self: *MediaPlayer, out: []u8) []const u8 {
+        const url = self.current_url[0..self.current_url_len];
+        if (url.len == 0) return "";
+        if (self.hasLoadingMetadata() and self.loading_title_len > 0) {
+            const kind = @import("../core/loading_pure.zig").MediaKind.fromInt(self.loading_kind);
+            const title = self.loading_title[0..self.loading_title_len];
+            if (kind == .tv and self.loading_extra_len > 0) {
+                const episode = self.loading_extra[0..self.loading_extra_len];
+                return std.fmt.bufPrint(out, "{s} · {s}", .{ title, episode }) catch title;
+            }
+            if (kind != .other) return title;
+        }
+        if (self.current_torrent_id >= 0) {
+            if (self.torrentDisplayTitle(out)) |title| return title;
+        }
+
+        const title = out[0..self.getMediaTitle(out)];
+        if (@import("watch_history_pure.zig").classifyLink(url) != .remote and
+            (title.len == 0 or std.mem.eql(u8, title, std.fs.path.basename(url))))
+        {
+            return @import("../core/display_name_pure.zig").clean(out, url);
+        }
+        return if (title.len > 0) title else self.np_title[0..self.np_title_len];
     }
 
     pub fn getMediaTitle(self: *MediaPlayer, out_buf: []u8) usize {
@@ -977,6 +1041,7 @@ pub const MediaPlayer = struct {
         self.cached_sub_text_len = 0;
         @memset(&self.loading_label, 0);
         self.loading_title_len = 0;
+        self.loading_metadata_serial = null;
         @memset(&self.loading_title, 0);
         self.loading_art_len = 0;
         @memset(&self.loading_art, 0);
@@ -1677,7 +1742,9 @@ pub const MediaPlayer = struct {
         // commitPlayback because async resolution/fallback commits belong to
         // the already-staged original request and must not erase its identity.
         @import("../services/auto_subs.zig").cancelForMediaChange();
+        const keep_loading_metadata = request.origin == .torrent and self.hasLoadingMetadata();
         self.load_serial = playback_load_sequence.fetchAdd(1, .acq_rel) + 1;
+        if (keep_loading_metadata) self.loading_metadata_serial = self.load_serial;
         self.browser_transport = null;
         if (self.youtube_proxy_handle.valid()) {
             @import("youtube_range_proxy.zig").stop(self.youtube_proxy_handle);
@@ -2223,6 +2290,7 @@ pub const MediaPlayer = struct {
         const origin = self.playback_origin;
         const queue_item_id = self.queue_item_id;
         const loopback_stream = self.current_loopback_stream;
+        const keep_loading_metadata = self.hasLoadingMetadata();
         self.load(.{
             .url = url[0..url_len],
             .origin = origin,
@@ -2234,6 +2302,7 @@ pub const MediaPlayer = struct {
             .loopback_stream = loopback_stream,
             .resume_position_secs = resume_at,
         });
+        if (keep_loading_metadata) self.loading_metadata_serial = self.load_serial;
         self.source_search_query = source_query;
         self.source_search_query_len = source_query_len;
         return true;
@@ -2441,6 +2510,7 @@ pub const MediaPlayer = struct {
     pub fn attachTorrent(self: *MediaPlayer, id: i32) void {
         if (self.current_torrent_id != id) self.releaseMemoryTorrent();
         self.current_torrent_id = id;
+        self.loading_metadata_serial = null;
         self.requested_file_idx = -1; // a request belongs to one attach; search.zig sets it after
         @import("../services/transfer_policy.zig").markInteractive(id);
     }

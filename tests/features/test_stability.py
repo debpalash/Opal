@@ -615,9 +615,11 @@ def test_sysmeter():
     # them stable for task switchers/tiling rules and stop the sampler that used
     # to exist solely to append CPU/MEM/THR once a second.
     mn = _src("src/main.zig")
+    titlebar = _src("src/ui/titlebar.zig")
     checks = {
         "stable initial title": '.title = "Opal"' in mn,
-        "semantic media title": '"{s} - Opal"' in mn,
+        "semantic media title": 'ui/titlebar.zig").windowTitle(' in mn
+            and 'p.playbackDisplayTitle(' in titlebar and '"{s} - Opal"' in titlebar,
         "no telemetry in native title": "titleMeters" not in mn and "sysmon.get" not in mn,
         "sampler not started": 'core/sysmon.zig").start()' not in mn,
         "property update deduplicated": "SDL_SetWindowTitle" in mn and "std.mem.eql" in mn,
