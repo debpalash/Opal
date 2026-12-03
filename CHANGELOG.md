@@ -12,6 +12,16 @@ match the tag exactly.
 
 ## Unreleased
 
+## v0.9.9 — 2026-12-04
+
+- **Find a movie and start watching from Search.** Open a movie poster to see matching sources as they arrive. Results use the movie's title and year to keep similarly named films out of the list.
+- **Keep scrolling through Anime.** More titles load near the bottom, including when search falls back to AniList. If a page fails to load, you can retry it from the grid.
+- **Read the title at a glance.** The loading screen shows a movie title, a show with its season and episode, or a readable filename. Playback on macOS shows the title once and strips torrent release tags.
+- **Record Live TV.** Use the programme guide to schedule recordings for the channels you have set up, including daily and weekly repeats. The web companion also exposes recording controls.
+- **Pick up where you left off.** Continue can resume podcast episodes whose stream links change. The desktop layout gives Home, Search, and Library more prominence, and phone controls fit better in portrait and landscape.
+- **Read and browse with less interruption.** Open local CBZ comics, use spread and right-to-left reading modes, and switch to a quieter reading layout. Subtitle auto-loading checks the title before applying a match.
+- **More dependable playback and downloads.** Linux defaults to software video rendering. Android also uses software decoding to avoid device freezes on open, and iOS recovers more reliably when a torrent player reaches the end of its buffered data.
+
 ## v0.9.8 — 2026-11-21
 
 - **Faster posters and pages.** Most web requests reuse one pooled connection instead of starting curl for each; requests with a proxy configured still go through curl. Posters are downscaled to 512 px on a worker and kept in a 16 MB memory cache, so grids fill sooner and switching tabs redraws art from memory. SQLite gets a larger cache and more parallel readers. While a Jellyfin library loads, Opal checks four times a second instead of redrawing every frame.

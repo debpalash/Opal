@@ -23,9 +23,9 @@ Downloads · RSS · Plugins · Local AI · Voice control · Agent `
 
 </div>
 
-![Sintel playing in Opal’s native player.](assets/readme/sintel-player.webp)
+![Opal Search showing a selected movie and matching playback sources.](assets/releases/v0.9.9/movie-search.png)
 
-<sub>Native UI preview. Sintel © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [Credits](assets/readme/CREDITS.md).</sub>
+<sub>Choose a movie and see matching sources directly in Search. Native UI capture with staged data.</sub>
 
 ## Why Opal
 
