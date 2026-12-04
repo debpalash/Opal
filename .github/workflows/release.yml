@@ -30,12 +30,17 @@ on:
         description: "Existing release tag to rebuild (for example v0.7.0)"
         required: true
         type: string
+      refresh_desktop:
+        description: "Replace the macOS and Windows downloads on the existing release"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 env:
   OPAL_RELEASE_TAG: ${{ inputs.version || github.ref_name }}
+  OPAL_REFRESH_DESKTOP: ${{ inputs.refresh_desktop || false }}
 
 jobs:
   validate-release:
@@ -93,6 +98,7 @@ jobs:
           if-no-files-found: error
 
   linux-x86_64:
+    if: ${{ !inputs.refresh_desktop }}
     needs: validate-release
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -692,6 +698,8 @@ jobs:
           # suffix (0.3.1-rc1 -> 0.3.1). The artifact filename keeps the full
           # tag version.
           $msiVersion = ($env:VERSION -split '-')[0]
+          $sameVersion = if ($env:OPAL_REFRESH_DESKTOP -eq 'true') { 'yes' } else { 'no' }
+          $upgradeSchedule = if ($sameVersion -eq 'yes') { 'afterInstallInitialize' } else { 'afterInstallValidate' }
           # heat harvests the exact staged dir the zip ships, into the
           # ComponentGroup "OpalFiles" referenced by packaging/windows/opal.wxs.
           & "$wix\heat.exe" dir staging -nologo -cg OpalFiles -dr INSTALLFOLDER `
@@ -702,6 +710,7 @@ jobs:
           # literal '.ico' as its source).
           & "$wix\candle.exe" -nologo -arch x64 `
               "-dProductVersion=$msiVersion" "-dStagingDir=staging" `
+              "-dAllowSameVersionUpgrades=$sameVersion" "-dUpgradeSchedule=$upgradeSchedule" `
               "-dIconPath=packaging\windows\opal.ico" `
               packaging\windows\opal.wxs harvest.wxs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -740,6 +749,28 @@ jobs:
           }
           Write-Host "$($msi.Name) signed by $($sig.SignerCertificate.Subject)"
 
+      - name: Verify the refreshed MSI replaces an existing install
+        if: ${{ inputs.refresh_desktop }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $name = "Opal-${env:VERSION}-windows-x86_64.msi"
+          gh release download $env:OPAL_RELEASE_TAG -R $env:GITHUB_REPOSITORY -p $name -p SHA256SUMS.txt -D previous
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $previous = (Resolve-Path "previous\$name").Path
+          $line = Get-Content previous\SHA256SUMS.txt | Where-Object { $_ -match " [*]?$([regex]::Escape($name))$" }
+          if (!$line -or (Get-FileHash $previous).Hash -ne ($line -split ' ')[0]) { throw 'Previous MSI checksum mismatch' }
+          $replacement = (Resolve-Path $name).Path
+          foreach ($installer in @($previous, $replacement)) {
+            $result = Start-Process msiexec.exe -ArgumentList "/i `"$installer`" /qn /norestart" -PassThru -Wait
+            if ($result.ExitCode -notin 0, 3010) { throw "MSI install returned $($result.ExitCode)" }
+          }
+          $installed = "$env:ProgramFiles\Opal\opal.exe"
+          if ((Get-FileHash $installed).Hash -ne (Get-FileHash staging\opal.exe).Hash) { throw 'Installed executable differs from the refreshed payload' }
+          $products = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.DisplayName -eq 'Opal' })
+          if ($products.Count -ne 1 -or $products[0].DisplayVersion -ne $env:VERSION) { throw 'Expected one Opal installation at the refreshed version' }
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x86_64
@@ -751,6 +782,7 @@ jobs:
   # ── Browser extension (Opal Connect) ────────────────────────────────────
   # Builds the Chrome + Firefox packages and ships them as release assets.
   extension:
+    if: ${{ !inputs.refresh_desktop }}
     needs: validate-release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -776,6 +808,7 @@ jobs:
           if-no-files-found: error
 
   linux-compat:
+    if: ${{ !inputs.refresh_desktop }}
     needs: validate-release
     uses: ./.github/workflows/linux-compat.yml
     with:
@@ -783,8 +816,11 @@ jobs:
     secrets: inherit
 
   publish:
-    # Every platform artifact (especially the fixed AppImage) and the browser
-    # extension must exist before a tag can become a public GitHub release.
+    # Tag releases need every platform package. Desktop refreshes retain
+    # the other downloads and their checksums from the existing release.
+    if: >-
+      ${{ !cancelled() && needs.macos-arm64.result == 'success' && needs.windows-x86_64.result == 'success' &&
+          (inputs.refresh_desktop || (needs.linux-x86_64.result == 'success' && needs.linux-compat.result == 'success' && needs.extension.result == 'success')) }}
     needs: [macos-arm64, linux-x86_64, linux-compat, windows-x86_64, extension]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -802,9 +838,33 @@ jobs:
           merge-multiple: true
       - name: Generate SHA256SUMS.txt
         # scripts/install.sh verifies every download against this manifest.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           cd artifacts
           sha256sum * > SHA256SUMS.txt
+          if [ "$OPAL_REFRESH_DESKTOP" = true ]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$OPAL_RELEASE_TAG" > "$RUNNER_TEMP/opal-previous-release.json"
+            python3 - "$RUNNER_TEMP/opal-previous-release.json" <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+
+          release = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          assert not release['draft'] and release['published_at'], 'Refresh requires a published release'
+          manifest = pathlib.Path('SHA256SUMS.txt')
+          sums = {name: digest for digest, name in (line.split(maxsplit=1) for line in manifest.read_text().splitlines())}
+          for asset in release['assets']:
+              name = asset['name']
+              if name == manifest.name or name in sums:
+                  continue
+              digest = asset.get('digest') or ''
+              assert re.fullmatch(r'sha256:[0-9a-f]{64}', digest), f'Missing SHA-256 for {name}'
+              sums[name] = digest.removeprefix('sha256:')
+          manifest.write_text(''.join(f'{sums[name]}  {name}\n' for name in sorted(sums)))
+          PY
+          fi
           cat SHA256SUMS.txt
       - name: Build release notes
         # `generate_release_notes: true` produced a one-line body — this repo
@@ -813,6 +873,9 @@ jobs:
         # pairs the hand-written CHANGELOG.md section with the real commit list.
         run: |
           ./scripts/release-notes.sh "${OPAL_RELEASE_TAG}" > RELEASE_NOTES.md
+          if [ "$OPAL_REFRESH_DESKTOP" = true ]; then
+            printf '\nThe macOS and Windows downloads were rebuilt from [%s](https://github.com/%s/commit/%s).\n' "${GITHUB_SHA:0:8}" "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> RELEASE_NOTES.md
+          fi
           cat RELEASE_NOTES.md
       - uses: softprops/action-gh-release@v2
         with:
@@ -838,6 +901,7 @@ jobs:
 
   ios:
     needs: publish
+    if: ${{ !inputs.refresh_desktop }}
     uses: ./.github/workflows/ios-ipa.yml
     with:
       tag: ${{ inputs.version || github.ref_name }}
@@ -845,7 +909,7 @@ jobs:
   # Runs after `ios` so the two jobs never race on rewriting SHA256SUMS.txt.
   android:
     needs: [publish, ios]
-    if: ${{ always() && needs.publish.result == 'success' }}
+    if: ${{ !cancelled() && !inputs.refresh_desktop && needs.publish.result == 'success' }}
     uses: ./.github/workflows/android-apk.yml
     with:
       tag: ${{ inputs.version || github.ref_name }}
@@ -871,7 +935,7 @@ jobs:
     # GitHub Actions does not allow `secrets.*` in a job-level `if:`.
     # Gate on vars only here; push-to-aur.sh verifies the secret is set
     # and bails with a clear message if AUR_SSH_PRIVATE_KEY is empty.
-    if: ${{ vars.AUR_PUBLISH_ENABLED == 'true' }}
+    if: ${{ !inputs.refresh_desktop && vars.AUR_PUBLISH_ENABLED == 'true' }}
     steps:
       - name: Install Arch tooling
         run: pacman -Syu --noconfirm --needed git openssh pacman-contrib sudo

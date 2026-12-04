@@ -461,7 +461,7 @@ def test_reliable_fetch_secret_seam():
         "curl_secret retired": not os.path.exists(os.path.join(PROJECT_DIR, "src/core/curl_secret.zig")),
         "updater atomic+https": "fetch.download(" in _src("src/services/updater.zig")
         and "https_only = true" in _src("src/services/updater.zig")
-        and "verifyReleaseChecksum(file, release)" in _src("src/services/updater.zig"),
+        and "verifyReleaseChecksum(file, &release.selection)" in _src("src/services/updater.zig"),
         "model downloads atomic+https": "reliable_fetch.zig\").download(" in _src("src/core/deps.zig")
         and "https_only = true" in _src("src/core/deps.zig")
         and "downloadedFileMatches(stage_path" in _src("src/core/deps.zig"),

@@ -20,6 +20,12 @@
   or upgrades will stop replacing older installs and users end up with two
   Opals side by side.
 -->
+<?ifndef AllowSameVersionUpgrades ?>
+  <?define AllowSameVersionUpgrades = "no" ?>
+<?endif?>
+<?ifndef UpgradeSchedule ?>
+  <?define UpgradeSchedule = "afterInstallValidate" ?>
+<?endif?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*"
            Name="Opal"
@@ -34,7 +40,9 @@
              Description="Opal - play everything. The evolved media player."
              Comments="https://github.com/debpalash/Opal" />
 
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Opal is already installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="$(var.AllowSameVersionUpgrades)"
+                  Schedule="$(var.UpgradeSchedule)"
+                  DowngradeErrorMessage="A newer version of Opal is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Icon Id="OpalIcon" SourceFile="$(var.IconPath)" />

@@ -14,6 +14,7 @@ match the tag exactly.
 
 ## v0.9.9 — 2026-12-04
 
+- **Desktop update verification.** Opal verifies downloads against the SHA-256 from the GitHub release response and uses the checksum file when that response has no digest. Verification errors identify whether the checksum, the file, or a mismatch blocked the update.
 - **Find a movie and start watching from Search.** Open a movie poster to see matching sources as they arrive. Results use the movie's title and year to keep similarly named films out of the list.
 - **Keep scrolling through Anime.** More titles load near the bottom, including when search falls back to AniList. If a page fails to load, you can retry it from the grid.
 - **Read the title at a glance.** The loading screen shows a movie title, a show with its season and episode, or a readable filename. Playback on macOS shows the title once and strips torrent release tags.

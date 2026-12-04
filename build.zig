@@ -1911,6 +1911,12 @@ fn buildSupported(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(comic_handoff_tests).step);
     const updater_tests = addBoundTest(b, .{ .root_module = b.createModule(.{ .root_source_file = b.path("src/services/updater_pure.zig"), .target = target, .optimize = optimize }) });
     test_step.dependOn(&b.addRunArtifact(updater_tests).step);
+    const updater_archive_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/services/updater_archive.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(updater_archive_tests).step);
 
     // mpv ytdl-raw-options: the exact option string handed to mpv, incl. the
     // regression guard that no YouTube player client is ever pinned again.
