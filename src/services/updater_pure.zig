@@ -3,8 +3,26 @@ const std = @import("std");
 const Field = @import("wallpapers_pure.zig").Field;
 pub const Platform = enum { mac_arm64, mac_intel, windows, linux };
 pub const Mode = enum { bundle, installer, website };
-pub const Release = struct { tag_name: []const u8, draft: bool = false, prerelease: bool = false, assets: []const struct { name: []const u8, browser_download_url: []const u8, size: u64 = 0 } };
-pub const Selection = struct { version: Field(64) = .{}, asset: Field(160) = .{}, url: Field(1024) = .{}, sums: Field(1024) = .{}, mode: Mode = .website, size: u64 = 0 };
+pub const Release = struct {
+    tag_name: []const u8,
+    draft: bool = false,
+    prerelease: bool = false,
+    assets: []const struct {
+        name: []const u8,
+        browser_download_url: []const u8,
+        size: u64 = 0,
+        digest: ?[]const u8 = null,
+    },
+};
+pub const Selection = struct {
+    version: Field(64) = .{},
+    asset: Field(160) = .{},
+    url: Field(1024) = .{},
+    sha256: Field(64) = .{},
+    sums: Field(1024) = .{},
+    mode: Mode = .website,
+    size: u64 = 0,
+};
 pub fn version(tag: []const u8) ?std.SemanticVersion {
     const value = if (tag.len > 0 and (tag[0] == 'v' or tag[0] == 'V')) tag[1..] else tag;
     if (value.len == 0 or value.len > 63) return null;
@@ -20,6 +38,12 @@ fn validURL(tag: []const u8, name: []const u8, url: []const u8) bool {
     var expected: [1400]u8 = undefined;
     const exact = std.fmt.bufPrint(&expected, "https://github.com/debpalash/Opal/releases/download/{s}/{s}", .{ tag, name }) catch return false;
     return std.mem.eql(u8, url, exact);
+}
+fn sha256Hex(digest: []const u8) ?[]const u8 {
+    const hex = std.mem.cutPrefix(u8, digest, "sha256:") orelse return null;
+    if (hex.len != 64) return null;
+    for (hex) |ch| if (!std.ascii.isHex(ch)) return null;
+    return hex;
 }
 pub fn select(allocator: std.mem.Allocator, payload: []const u8, current: []const u8, platform: Platform, bundle_install: bool, out: *Selection) bool {
     const doc = std.json.parseFromSlice(Release, allocator, payload, .{ .ignore_unknown_fields = true }) catch return false;
@@ -43,9 +67,10 @@ pub fn select(allocator: std.mem.Allocator, payload: []const u8, current: []cons
             out.asset.set(asset.name);
             out.url.set(asset.browser_download_url);
             out.size = asset.size;
+            out.sha256.set(sha256Hex(asset.digest orelse "") orelse "");
         }
     }
-    if (out.url.len > 0 and out.sums.len > 0) out.mode = if (bundle_install and (platform == .mac_arm64 or platform == .mac_intel)) .bundle else .installer;
+    if (out.url.len > 0 and (out.sha256.len > 0 or out.sums.len > 0)) out.mode = if (bundle_install and (platform == .mac_arm64 or platform == .mac_intel)) .bundle else .installer;
     return true;
 }
 pub const Notice = struct {
@@ -101,4 +126,17 @@ test "update selection refuses foreign hosts wrong architecture and unverified a
     }
     var selected: Selection = undefined;
     try std.testing.expect(!select(std.testing.allocator, "{\"tag_name\":\"v0.9.3\",\"prerelease\":true,\"assets\":[]}", "0.9.2", .mac_arm64, true, &selected));
+}
+
+test "GitHub asset digest supports update while the checksum manifest is unavailable" {
+    const payload =
+        \\{"tag_name":"v0.9.9","assets":[{"name":"Opal-0.9.9-windows-x86_64.msi","browser_download_url":"https://github.com/debpalash/Opal/releases/download/v0.9.9/Opal-0.9.9-windows-x86_64.msi","size":91140574,"digest":"sha256:c39d50cb825de38813b76a25682d8cad51f011e6e04a3bee2b4a3642c6218959"}]}
+    ;
+    var selected: Selection = undefined;
+    try std.testing.expect(select(std.testing.allocator, payload, "0.9.8", .windows, false, &selected));
+    try std.testing.expectEqual(Mode.installer, selected.mode);
+    try std.testing.expectEqualStrings("c39d50cb825de38813b76a25682d8cad51f011e6e04a3bee2b4a3642c6218959", selected.sha256.text());
+    for ([_][]const u8{ "md5:c39d50cb825de38813b76a25682d8cad5", "sha256:abc", "sha256:gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg" }) |invalid| {
+        try std.testing.expect(sha256Hex(invalid) == null);
+    }
 }

@@ -45,7 +45,13 @@ var restart_requested = std.atomic.Value(bool).init(false);
 var first_tick: i64 = 0;
 var last_poll: i64 = 0;
 var healthy_frames: usize = 0;
-const release_opts: fetch.Opts = .{ .https_only = true, .impersonate = false, .timeout_secs = 20, .use_dpi_proxy = false };
+const release_opts: fetch.Opts = .{
+    .https_only = true,
+    .impersonate = false,
+    .timeout_secs = 20,
+    .use_dpi_proxy = false,
+    .headers = &.{.{ .name = "Cache-Control", .value = "no-cache" }},
+};
 pub fn snapshot() Snapshot {
     mutex.lock();
     defer mutex.unlock();
@@ -126,7 +132,10 @@ fn checkWorker(manual: bool) void {
     };
     defer alloc.free(body);
     var options = release_opts;
-    options.headers = &.{ .{ .name = "Accept", .value = "application/vnd.github+json" }, .{ .name = "User-Agent", .value = "Opal-Updater" } };
+    options.headers = release_opts.headers ++ &[_]fetch.Header{
+        .{ .name = "Accept", .value = "application/vnd.github+json" },
+        .{ .name = "User-Agent", .value = "Opal-Updater" },
+    };
     const payload = fetch.fetch("https://api.github.com/repos/debpalash/Opal/releases/latest", body, options) orelse {
         fail("Could not check for updates. Try again when connected.", manual);
         return;
@@ -216,10 +225,16 @@ fn downloadWorker(release: Snapshot) void {
         fail("Update download failed. Your app has not changed.", true);
         return;
     }
-    if (!verifyReleaseChecksum(file, release)) {
-        fail("Update verification failed. Your app has not changed.", true);
+    verifyReleaseChecksum(file, &release.selection) catch |err| {
+        const message = switch (err) {
+            error.Cancelled => return,
+            error.ChecksumUnavailable => "Could not get the update checksum. Please retry.",
+            error.ChecksumMismatch => "The download did not match the release. Please retry.",
+            else => "Could not read the downloaded update. Please retry.",
+        };
+        fail(message, true);
         return;
-    }
+    };
     if (workers.isQuitting()) return;
     var prepared: [2048:0]u8 = @splat(0);
     if (release.selection.mode == .bundle) {
@@ -242,23 +257,29 @@ fn downloadWorker(release: Snapshot) void {
     current.downloaded = release.selection.size;
     mutex.unlock();
 }
-fn verifyReleaseChecksum(path: []const u8, release: Snapshot) bool {
+fn verifyReleaseChecksum(path: []const u8, selection: *const pure.Selection) !void {
     var sums: [32768]u8 = undefined;
-    const text = fetch.fetch(release.selection.sums.text(), &sums, release_opts) orelse return false;
-    const expected = @import("ytdlp_update_pure.zig").expectedChecksum(text, release.selection.asset.text()) orelse return false;
-    const file = io.openFileAbsolute(path, .{}) catch return false;
+    const expected = if (selection.sha256.len > 0)
+        selection.sha256.text()
+    else
+        try fetchChecksum(selection, &sums);
+    const file = try io.openFileAbsolute(path, .{});
     defer io.closeFile(file);
-    var sha = std.crypto.hash.sha2.Sha256.init(.{});
-    var buffer: [32768]u8 = undefined;
-    while (true) {
-        if (workers.isQuitting()) return false;
-        const n = io.read(file, &buffer) catch return false;
-        if (n == 0) break;
-        sha.update(buffer[0..n]);
+    try @import("updater_archive.zig").verify(io.io(), file, selection.size, expected, workers.isQuitting);
+}
+
+fn fetchChecksum(selection: *const pure.Selection, sums: []u8) ![]const u8 {
+    const checksum = @import("ytdlp_update_pure.zig");
+    if (selection.sums.len == 0) return error.ChecksumUnavailable;
+    var options = release_opts;
+    options.max_filesize = sums.len;
+    var attempt: u8 = 0;
+    while (checksum.shouldFetchChecksums(attempt, workers.isQuitting())) : (attempt += 1) {
+        options.force_curl = attempt > 0;
+        const text = fetch.fetch(selection.sums.text(), sums, options) orelse continue;
+        if (checksum.expectedChecksum(text, selection.asset.text())) |expected| return expected;
     }
-    var digest: [32]u8 = undefined;
-    sha.final(&digest);
-    return @import("ytdlp_update_pure.zig").checksumMatches(expected, digest);
+    return if (workers.isQuitting()) error.Cancelled else error.ChecksumUnavailable;
 }
 pub fn restartAndInstall() void {
     const value = snapshot();

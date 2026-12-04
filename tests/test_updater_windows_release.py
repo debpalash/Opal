@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the published Windows app's actual Update button against GitHub."""
 import argparse
+from contextlib import closing
 import ctypes as c
 from ctypes import wintypes as w
 import hashlib
@@ -54,11 +55,11 @@ def smoke(binary, manifest):
             (root / name).mkdir(parents=True, exist_ok=True)
         profile = root / "config/opal"
         port = 41962
-        with sqlite3.connect(profile / "opal.db") as conn:
+        with closing(sqlite3.connect(profile / "opal.db")) as conn, conn:
             conn.execute("CREATE TABLE config (key TEXT PRIMARY KEY,value TEXT)")
             conn.executemany("INSERT INTO config VALUES (?,?)", [
                 ("web_port", str(port)), ("web_bind", "loopback"), ("web_remote", "1"),
-                ("onboarded", "1"), ("auto_check_updates", "1"), ("search_sources", "0"),
+                ("onboarded", "1"), ("auto_check_updates", "0"), ("search_sources", "0"),
                 ("dpi_bypass_enabled", "0"),
             ])
         env = dict(os.environ, HOME=str(root/"home"), USERPROFILE=str(root/"home"),
@@ -88,7 +89,15 @@ def smoke(binary, manifest):
                     data = api("/api/about")
                     return data if data and data["has_update"] and not data["checking"] else None
 
-                status = wait_for("the update offer", offer, 60, proc)
+                try:
+                    wait_for("the about endpoint", lambda: api("/api/about"), 35, proc)
+                    print("Requested update check:", api("/api/about?action=check"), flush=True)
+                    status = wait_for("the update offer", offer, 30, proc)
+                except RuntimeError:
+                    print("Final update state:", api("/api/about"), flush=True)
+                    print(f"Profile database present: {(profile / 'opal.db').exists()}", flush=True)
+                    print(f"Loopback API token present: {(profile / 'api.token').exists()}", flush=True)
+                    raise
                 print(f"Opal {status['version']} offers {status['latest']}", flush=True)
                 hwnd, width, height = wait_for("the desktop window", lambda: main_window(proc.pid), 10, proc)
                 user32.ShowWindow(hwnd, 9)
@@ -109,10 +118,9 @@ def smoke(binary, manifest):
 
                 def verified():
                     nonlocal seen_at
-                    data = api("/api/logs?limit=100") or {}
-                    for line in data.get("logs", []):
-                        if line.get("prefix") == "updater" and line.get("level") == "error":
-                            raise RuntimeError(line["text"])
+                    data = api("/api/about") or {}
+                    if data.get("error"):
+                        raise RuntimeError(data["error"])
                     files = list((root / "downloads").glob(f"Opal-update-*-{expected_name}"))
                     if not files:
                         return None

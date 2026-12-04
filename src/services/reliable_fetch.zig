@@ -113,6 +113,8 @@ pub const Opts = struct {
     /// Use the browser-TLS backend when available (content/CDN fetches). Set
     /// false for latency-sensitive plain-JSON APIs that aren't fingerprint-walled.
     impersonate: bool = true,
+    /// Use curl for a retry after the native request failed to produce usable data.
+    force_curl: bool = false,
     /// Chain through the DPI-bypass proxy when it's enabled+running.
     use_dpi_proxy: bool = true,
     post_body: ?[]const u8 = null,
@@ -202,7 +204,7 @@ pub fn request(url: []const u8, body_out: []u8, headers_out: []u8, opts: Opts) F
     // spawning a curl subprocess (eliminates fork/exec + fresh TLS handshake).
     // Falls back transparently to curl on transport/WAF rejection and caches
     // the host so subsequent requests don't double-attempt.
-    if (pure.canUseNativeFastPath(token.len, proxy.len > 0 or envProxyActive(), opts.form.len > 0, opts.post_body_file != null, opts.connect_to != null, opts.method)) {
+    if (!opts.force_curl and pure.canUseNativeFastPath(token.len, proxy.len > 0 or envProxyActive(), opts.form.len > 0, opts.post_body_file != null, opts.connect_to != null, opts.method)) {
         const host_h: u64 = if (pure.extractHost(url)) |h| pure.hostHash(h) else 0;
         if (!hostNeedsCurl(host_h)) {
             var native_opts = opts;
