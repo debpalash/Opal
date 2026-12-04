@@ -9,6 +9,13 @@ test "Horizon device validation module" {
 test "Anime playback module" {
     _ = @import("services/anime.zig");
 }
+
+test "Anime provider scrolling appends the next catalog page" {
+    if (!@import("build_options").headless) {
+        try @import("services/anime.zig").verifyNativeScrollForTest(@import("ui/native_capture.zig").capture);
+    }
+}
+
 test "Browse regression modules" {
     _ = @import("services/plugins.zig");
     _ = @import("services/lyrics.zig");
@@ -1570,33 +1577,27 @@ fn appFrame() !dvui.App.Result {
             var last_check_ms: i64 = 0;
             var last_title: [300]u8 = std.mem.zeroes([300]u8);
             var last_len: usize = 0;
+            var loading_screen_visible = false;
         };
+        const active_p = if (state.app.active_player_idx < state.app.players.items.len)
+            state.app.players.items[state.app.active_player_idx]
+        else
+            null;
+        const player_visible = !state.app.page_shell_enabled or state.app.router.current == .player;
+        const loading_screen_visible = player_visible and if (active_p) |p| p.is_loading else false;
         const now_ms = @import("core/io_global.zig").monotonicMilliTimestamp();
-        if (TitleState.last_check_ms == 0 or now_ms - TitleState.last_check_ms >= 1000) {
+        if (loading_screen_visible != TitleState.loading_screen_visible or TitleState.last_check_ms == 0 or now_ms - TitleState.last_check_ms >= 1000) {
+            TitleState.loading_screen_visible = loading_screen_visible;
             TitleState.last_check_ms = now_ms;
             if (dvui_win) |win| {
                 const sdl_win: ?*c.sdl.SDL_Window = @ptrCast(win.backend.impl.window);
                 if (sdl_win) |sw| {
-                    var name_buf: [256]u8 = undefined;
-                    var name_len: usize = 0;
-
-                    if (state.app.players.items.len > 0 and state.app.active_player_idx < state.app.players.items.len) {
-                        const active_p = state.app.players.items[state.app.active_player_idx];
-
-                        name_len = active_p.getMediaTitle(&name_buf);
-                    }
-                    const safe_name = @import("core/text.zig").safeUtf8(name_buf[0..name_len]);
                     var win_title: [300]u8 = undefined;
-                    const wt: ?[:0]u8 = if (safe_name.len > 0)
-                        (@import("opal-fmt").bufPrintZ(&win_title, "{s} - Opal", .{safe_name}) catch null)
-                    else
-                        (@import("opal-fmt").bufPrintZ(&win_title, "Opal", .{}) catch null);
-                    if (wt) |t| {
-                        if (!std.mem.eql(u8, t, TitleState.last_title[0..TitleState.last_len])) {
-                            c.sdl.SDL_SetWindowTitle(sw, t.ptr);
-                            @memcpy(TitleState.last_title[0..t.len], t);
-                            TitleState.last_len = t.len;
-                        }
+                    const t = @import("ui/titlebar.zig").windowTitle(&win_title, active_p, loading_screen_visible);
+                    if (!std.mem.eql(u8, t, TitleState.last_title[0..TitleState.last_len])) {
+                        c.sdl.SDL_SetWindowTitle(sw, t.ptr);
+                        @memcpy(TitleState.last_title[0..t.len], t);
+                        TitleState.last_len = t.len;
                     }
                 }
             }

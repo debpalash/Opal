@@ -83,6 +83,17 @@ pub fn active() bool {
     return is_windows and state.app.custom_titlebar;
 }
 
+pub fn windowTitle(out: *[300]u8, player: ?*@import("../player/player.zig").MediaPlayer, loading_screen_visible: bool) [:0]const u8 {
+    if (!loading_screen_visible) {
+        if (player) |p| {
+            var buf: [256]u8 = undefined;
+            const title = @import("../core/text.zig").safeUtf8Buf(p.playbackDisplayTitle(&buf), &buf);
+            if (title.len > 0) return @import("opal-fmt").bufPrintZ(out, "{s} - Opal", .{title}) catch unreachable;
+        }
+    }
+    return "Opal";
+}
+
 /// SDL hit-test: map a point to drag / resize / normal. The geometry lives in
 /// titlebar_hit_pure.classify; this only gathers the live inputs. DRAGGABLE is
 /// the OS move (Windows HTCAPTION + Aero Snap, macOS window drag, X11

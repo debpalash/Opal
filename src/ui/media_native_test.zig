@@ -48,7 +48,11 @@ test "Native media offline SDL fixture: wallpaper preview reuses its decoder acr
 }
 var fixture_player: ?*player.MediaPlayer = null;
 var draw_count: usize = 0;
-var mode: enum { dock, player, more, playlist, torrent, youtube, podcast_missing } = .dock;
+var mode: enum { dock, player, more, playlist, torrent, torrent_loading, file_loading, torrent_playing, torrent_playing_unified, youtube, podcast_missing } = .dock;
+
+fn torrentPlayingFixture() bool {
+    return mode == .torrent_playing or mode == .torrent_playing_unified;
+}
 
 fn field(buffer: []u8, len: *usize, value: []const u8) void {
     len.* = @min(buffer.len, value.len);
@@ -182,14 +186,54 @@ fn setup() !void {
 
     field(&p.np_title, &p.np_title_len, "An exceptionally long audiobook episode title with international text 日本語");
     field(&p.np_subtitle, &p.np_subtitle_len, "A very long publisher and series subtitle that must stay clear of transport controls");
+    const loading_fixture = mode == .torrent_loading or mode == .file_loading;
+    if (loading_fixture) {
+        p.is_loading = true;
+        p.has_metadata = false;
+        field(&p.loading_title, &p.loading_title_len, "Previous item");
+        p.load_serial = 2;
+        p.loading_metadata_serial = 1;
+        try std.testing.expect(!p.hasLoadingMetadata());
+        const expected_title = if (mode == .torrent_loading) title: {
+            p.is_torrent = true;
+            p.current_torrent_id = 42;
+            p.selected_file_idx = -1;
+            const magnet = "magnet:?xt=urn:btih:0000000000000000000000000000000000000000&dn=Example.Series.S21E01.720p.WEBRip.mkv";
+            field(&p.source_url, &p.source_url_len, magnet);
+            field(&p.current_url, &p.current_url_len, magnet);
+            break :title "Example Series · S21 E1";
+        } else title: {
+            const local_path = "/Volumes/Recorded Media/2026/An unusually long folder name/that runs well beyond the initial loading label and hides/Field_recording.mp4";
+            field(&p.current_url, &p.current_url_len, local_path);
+            field(&p.loading_label, &p.loading_label_len, local_path);
+            break :title "Field recording";
+        };
+        var label: [192]u8 = undefined;
+        try std.testing.expectEqualStrings(expected_title, p.loadingSourceTitle(&label));
+    }
+    if (torrentPlayingFixture()) {
+        const magnet = "magnet:?xt=urn:btih:0000000000000000000000000000000000000000&dn=The.Man.With.The.Bag.2026.1080p.WEBRip.mkv";
+        p.is_torrent = true;
+        p.torrent_is_ready = true;
+        p.current_torrent_id = 42;
+        p.selected_file_idx = -1;
+        p.np_title_len = 0;
+        p.cached_vid_no = false;
+        field(&p.source_url, &p.source_url_len, magnet);
+        const titlebar = @import("titlebar.zig");
+        var title: [300]u8 = undefined;
+        try std.testing.expectEqualStrings("The Man With The Bag - Opal", titlebar.windowTitle(&title, p, false));
+        try std.testing.expectEqualStrings("Opal", titlebar.windowTitle(&title, p, true));
+    }
     if (mode == .podcast_missing) {
         p.playback_origin = .podcast;
         p.missing_episode_http_status = 404;
         field(&p.load_error, &p.load_error_len, "The publisher’s audio file is missing (HTTP 404).");
     }
     state.app.ui_scale = 1;
+    @import("shell.zig").mac_titlebar_inset = if (mode == .torrent_playing_unified) 78 else 0;
     state.app.active_player_idx = 0;
-    state.app.show_cell_overlay = true;
+    state.app.show_cell_overlay = !loading_fixture;
     state.app.router.navigate(if (mode == .dock) .home else .player);
     try state.app.players.append(allocator, p);
     fixture_player = p;
@@ -199,7 +243,11 @@ fn setup() !void {
 fn cleanup() void {
     footer.closePickers();
     footer.setTorrentFixtureForTest(null);
+    @import("shell.zig").mac_titlebar_inset = 0;
     if (fixture_player) |p| {
+        if (torrentPlayingFixture()) {
+            if (p.texture) |texture| dvui.textureDestroyLater(texture);
+        }
         c.mpv_terminate_destroy(p.mpv_ctx);
         allocator.destroy(p);
     }
@@ -213,6 +261,17 @@ fn cleanup() void {
 
 fn draw() !void {
     draw_count += 1;
+    if (torrentPlayingFixture()) {
+        const p = fixture_player.?;
+        if (p.texture == null) {
+            const black: [16]dvui.Color.PMA = @splat(.{ .r = 0, .g = 0, .b = 0, .a = 255 });
+            p.texture = try dvui.textureCreate(&black, .{ .width = 4, .height = 4, .format = .rgba_32, .interpolation = .linear, .wrap_u = .clamp, .wrap_v = .clamp });
+        }
+    }
+    if (mode == .torrent_loading or mode == .file_loading or torrentPlayingFixture()) {
+        @import("components.zig").beginFrame();
+        return @import("shell.zig").render();
+    }
     if (mode == .podcast_missing) {
         @import("components.zig").beginFrame();
         return @import("grid.zig").renderGrid();
@@ -270,7 +329,7 @@ test "Native media offline SDL fixture" {
         return;
     }
     for ([_][2]u32{ .{ 1360, 850 }, .{ 640, 800 } }) |size| {
-        for ([_]@TypeOf(mode){ .dock, .player, .more, .playlist, .torrent, .youtube, .podcast_missing }) |view| {
+        for ([_]@TypeOf(mode){ .dock, .player, .more, .playlist, .torrent, .torrent_loading, .file_loading, .torrent_playing, .torrent_playing_unified, .youtube, .podcast_missing }) |view| {
             if (clock.getenv("OPAL_MEDIA_CASE")) |only| {
                 var cases = std.mem.splitScalar(u8, only, ',');
                 var selected = false;

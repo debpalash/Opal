@@ -255,9 +255,13 @@ pub fn fetchSearch(title: []const u8, sfw: bool, out: []u8) usize {
     return fetchSearchWithCancellation(title, sfw, out, null);
 }
 pub fn fetchSearchWithCancellation(title: []const u8, sfw: bool, out: []u8, cancel_epoch: ?CancelEpoch) usize {
+    return fetchSearchPageWithCancellation(title, 1, sfw, out, cancel_epoch);
+}
+
+pub fn fetchSearchPageWithCancellation(title: []const u8, page: u32, sfw: bool, out: []u8, cancel_epoch: ?CancelEpoch) usize {
     if (title.len == 0) return 0;
     var payload_buf: [2048]u8 = undefined;
-    const payload = anilist_pure.searchPayload(&payload_buf, title, sfw) orelse return 0;
+    const payload = anilist_pure.searchPagePayload(&payload_buf, title, page, sfw) orelse return 0;
     return fetchPublicPayload(payload, out, cancel_epoch);
 }
 

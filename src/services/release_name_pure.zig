@@ -547,6 +547,28 @@ pub fn displayTitle(p: *const Parsed, fallback: []const u8) []const u8 {
     return if (p.title_len > 0) p.titleText() else fallback;
 }
 
+pub fn playbackTitle(name: []const u8, out: []u8) []const u8 {
+    const parsed = parse(name);
+    const title = if (parsed.signals and parsed.title_len > 0) parsed.titleText() else name;
+    if (parsed.title_len > 0 and parsed.is_tv) {
+        var episode_buf: [24]u8 = undefined;
+        const episode = episodeLabel(&parsed, &episode_buf);
+        if (episode.len > 0) {
+            if (std.fmt.bufPrint(out, "{s} · {s}", .{ title, episode })) |label| return label else |_| {}
+        }
+    }
+    const count = @min(title.len, out.len);
+    @memcpy(out[0..count], title[0..count]);
+    return out[0..count];
+}
+
+test "playback title identifies the episode without release tags" {
+    var out: [192]u8 = undefined;
+    try t_eq("South Park · S21 E1", playbackTitle("www.UIndex.org - South Park S21E01 White People Renovating Houses 720p AMZN WEBRip DDP2 0 H 264-NTb", &out));
+    try t_eq("Sintel", playbackTitle("Sintel.2010.1080p.BluRay.mkv", &out));
+    try t_eq("Camera-Test.mkv", playbackTitle("Camera-Test.mkv", &out));
+}
+
 // ── Privacy gate ────────────────────────────────────────────────────────────
 
 const CAMERA_PREFIXES = [_][]const u8{ "img", "vid", "dsc", "pxl", "mvi", "gopr", "dji", "screen recording", "screenshot", "whatsapp", "signal", "telegram", "zoom", "rec", "mov" };

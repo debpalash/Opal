@@ -35,13 +35,26 @@ pub fn browsePayload(out: []u8, page: u32, kind: BrowseKind, filter_enabled: boo
 }
 
 pub fn hasNextPage(json: []const u8) bool {
-    return std.mem.indexOf(u8, json, "\"hasNextPage\":true") != null;
+    const fields = @import("cinemeta_pure.zig");
+    var object = json;
+    for ([_][]const u8{ "\"data\"", "\"Page\"", "\"pageInfo\"" }) |key| {
+        const start = fields.valueStart(object, key) orelse return false;
+        if (object[start] != '{') return false;
+        const end = @import("anime_pure.zig").jsonObjectEnd(object, start) orelse return false;
+        object = object[start..end];
+    }
+    const flag = fields.valueStart(object, "\"hasNextPage\"") orelse return false;
+    return std.mem.startsWith(u8, object[flag..], "true");
 }
 
 /// Build the keyless AniList search request with the title carried as a
 /// GraphQL variable. Keeping user text out of the query itself avoids a second
 /// GraphQL escaping layer; this routine only has to produce a valid JSON string.
 pub fn searchPayload(out: []u8, title: []const u8, filter_enabled: bool) ?[:0]u8 {
+    return searchPagePayload(out, title, 1, filter_enabled);
+}
+
+pub fn searchPagePayload(out: []u8, title: []const u8, page: u32, filter_enabled: bool) ?[:0]u8 {
     var escaped: [768]u8 = undefined;
     var n: usize = 0;
     for (title) |ch| {
@@ -87,8 +100,8 @@ pub fn searchPayload(out: []u8, title: []const u8, filter_enabled: bool) ?[:0]u8
     }
 
     return @import("opal-fmt").bufPrintZ(out,
-        \\{{"query":"query ($search: String) {{ Page(perPage: 25) {{ media(search: $search, type: ANIME{s}) {{ id idMal averageScore title {{ romaji english }} coverImage {{ large }} episodes seasonYear description(asHtml: false) }} }} }}","variables":{{"search":"{s}"}}}}
-    , .{ adultGate(filter_enabled), escaped[0..n] }) catch null;
+        \\{{"query":"query ($search: String, $page: Int) {{ Page(page: $page, perPage: 25) {{ pageInfo {{ hasNextPage }} media(search: $search, type: ANIME{s}) {{ id idMal averageScore title {{ romaji english }} coverImage {{ large }} episodes seasonYear description(asHtml: false) }} }} }}","variables":{{"search":"{s}","page":{d}}}}}
+    , .{ adultGate(filter_enabled), escaped[0..n], page }) catch null;
 }
 
 /// One parsed AniList media entry. String fields are slices into the source
@@ -204,8 +217,8 @@ test "browse payload carries page, filter, and safe adult gate" {
     const payload = browsePayload(&buf, 3, .upcoming, true).?;
     try std.testing.expect(std.mem.indexOf(u8, payload, "status: NOT_YET_RELEASED, sort: POPULARITY_DESC, isAdult: false, genre_not_in: [\\\"Ecchi\\\", \\\"Hentai\\\"]") != null);
     try std.testing.expect(std.mem.indexOf(u8, payload, "\"page\":3") != null);
-    try std.testing.expect(hasNextPage("{\"pageInfo\":{\"hasNextPage\":true}}"));
-    try std.testing.expect(!hasNextPage("{\"pageInfo\":{\"hasNextPage\":false}}"));
+    try std.testing.expect(hasNextPage("{\"data\":{\"Page\":{\"pageInfo\":{\"hasNextPage\" : true}}}}"));
+    try std.testing.expect(!hasNextPage("{\"data\":{\"Page\":{\"pageInfo\":{\"hasNextPage\":false}}},\"extra\":{\"hasNextPage\":true}}"));
 }
 
 test "searchPayload uses variables and JSON-escapes arbitrary titles" {
@@ -213,6 +226,9 @@ test "searchPayload uses variables and JSON-escapes arbitrary titles" {
     const payload = searchPayload(&buf, "A \"title\" \\ next\nline", true).?;
     try std.testing.expect(std.mem.indexOf(u8, payload, "media(search: $search, type: ANIME, isAdult: false, genre_not_in: [\\\"Ecchi\\\", \\\"Hentai\\\"])") != null);
     try std.testing.expect(std.mem.indexOf(u8, payload, "\"search\":\"A \\\"title\\\" \\\\ next\\nline\"") != null);
+    const next = searchPagePayload(&buf, "A title", 2, true).?;
+    try std.testing.expect(std.mem.indexOf(u8, next, "\"page\":2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, next, "pageInfo { hasNextPage }") != null);
 }
 
 test "Iter parses a well-formed Page.media array" {

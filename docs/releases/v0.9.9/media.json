@@ -1,0 +1,15 @@
+{
+  "tag": "v0.9.9",
+  "items": [
+    {
+      "path": "assets/releases/v0.9.9/movie-search.png",
+      "alt": "Opal Search showing a selected Street Fighter movie and two matching source rows.",
+      "caption": "Choose a movie and see matching sources directly in Search. Native UI capture with staged movie and source data."
+    },
+    {
+      "path": "assets/releases/v0.9.9/anime-scroll.png",
+      "alt": "The Anime grid after scrolling, showing a title from the first page beside a newly loaded second-page title.",
+      "caption": "Scrolling adds the next page of anime while keeping the titles already on screen. Native UI capture with staged catalog data."
+    }
+  ]
+}

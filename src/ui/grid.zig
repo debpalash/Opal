@@ -995,7 +995,7 @@ pub fn renderGrid() !void {
                     // movies and episodes, anime, and music (whose cover is an
                     // absolute URL rather than a TMDB fragment). Everything
                     // else still falls through to the hourglass below.
-                    const has_meta = p.loading_art_len > 0 or p.loading_title_len > 0;
+                    const has_meta = p.hasLoadingMetadata() and (p.loading_art_len > 0 or p.loading_title_len > 0);
                     const kind = lpure.MediaKind.fromInt(p.loading_kind);
 
                     if (has_meta and !p.loading_meta_fetch_started) {
@@ -1171,7 +1171,7 @@ pub fn renderGrid() !void {
                         defer load_stack.deinit();
 
                         // ── Poster card — contained, never upscaled ──
-                        if (lay.poster) {
+                        if (lay.poster and has_meta) {
                             if (p.loading_poster_tex) |tex| {
                                 const fit = lpure.posterFit(
                                     @intCast(tex.width),
@@ -1201,13 +1201,11 @@ pub fn renderGrid() !void {
                             var raw_buf: [192]u8 = undefined;
                             var safe_buf: [192]u8 = undefined;
                             var title_buf: [192]u8 = undefined;
-                            const from_meta = p.loading_title_len > 0;
+                            const from_meta = has_meta and p.loading_title_len > 0;
                             const raw: []const u8 = if (from_meta)
                                 p.loading_title[0..p.loading_title_len]
-                            else if (p.loading_label_len > 0)
-                                cleanDisplayName(&raw_buf, p.loading_label[0..p.loading_label_len])
                             else
-                                "Loading";
+                                p.loadingSourceTitle(&raw_buf);
                             // safeUtf8Buf first: the fixed buffers can hold a
                             // sequence cut mid-codepoint, and ellipsizeWords only
                             // promises codepoint-safe output for valid input.
@@ -1269,7 +1267,10 @@ pub fn renderGrid() !void {
                             const show_pct = lpure.phaseShowsPercent(phase) and (gated or buf_pct > 0);
                             var phase_buf: [64]u8 = undefined;
                             const loading_url = p.current_url[0..@min(p.current_url_len, p.current_url.len)];
-                            const phase_base: []const u8 = if (phase == .opening and
+                            const phase_base = if (phase == .opening and
+                                @import("../player/watch_history_pure.zig").classifyLink(loading_url) != .remote)
+                                "Opening file"
+                            else if (phase == .opening and
                                 (std.mem.indexOf(u8, loading_url, "youtube.com") != null or
                                     std.mem.indexOf(u8, loading_url, "youtu.be") != null))
                                 "Resolving YouTube stream"
@@ -1407,7 +1408,7 @@ pub fn renderGrid() !void {
                         else
                             lpure.filledBuffer(p.loading_overview_len, p.loading_overview.len);
 
-                        if (lay.facts and trivia_src.len > 0) {
+                        if (lay.facts and has_meta and trivia_src.len > 0) {
                             const cards = lpure.splitFacts(trivia_src);
                             if (p.loading_card_since_ms == 0) p.loading_card_since_ms = now_ms;
                             const card_i = lpure.cardIndex(

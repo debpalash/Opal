@@ -374,6 +374,7 @@ jobs:
           install: >-
             git
             mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-curl
             mingw-w64-x86_64-SDL2
             mingw-w64-x86_64-libwebp
             mingw-w64-x86_64-ffmpeg
@@ -414,6 +415,13 @@ jobs:
           # Preserve the MINGW64 DLL search PATH from the native build.
           command -v python
           command -v ffmpeg
+          # The hosted runner also has other curl builds on PATH. Exercise
+          # concurrent child fetches with the native MINGW64 executable.
+          case "$(command -v curl)" in
+            /mingw64/bin/curl|/mingw64/bin/curl.exe) ;;
+            *) echo "::error::Expected native MINGW64 curl for Windows smoke fixtures"; exit 1 ;;
+          esac
+          curl --version
           python tests/test_setup_token_live.py PortCollisionGuardTest FixtureDatabaseTest FixtureEnvironmentTest
           python tests/test_media_servers_live.py --binary zig-out/bin/opal.exe --port 41811
           python tests/test_webcomic_sources_live.py --binary zig-out/bin/opal.exe --port 41807

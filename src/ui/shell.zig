@@ -729,10 +729,11 @@ fn renderProfileAndMore(compact: bool) void {
 /// Playback-only header. Browsing destinations and the omnibox belong to the
 /// browsing shell; repeating all of them over a film creates a wall of icons.
 fn renderPlayerTopNav() void {
+    const titlebar_inset = mac_titlebar_inset / @max(0.1, state.app.ui_scale);
     var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = 30 },
-        .padding = .{ .x = theme.spacing.md, .y = 1, .w = theme.spacing.md, .h = 1 },
+        .padding = .{ .x = theme.spacing.md + titlebar_inset, .y = 1, .w = theme.spacing.md, .h = 1 },
     });
     defer bar.deinit();
 
@@ -743,18 +744,11 @@ fn renderPlayerTopNav() void {
 
     if (state.app.active_player_idx < state.app.players.items.len) {
         const p = state.app.players.items[state.app.active_player_idx];
-        if (p.np_title_len > 0) {
-            _ = dvui.label(@src(), "{s}", .{@import("../core/text.zig").safeUtf8(p.np_title[0..p.np_title_len])}, .{
-                .expand = .horizontal,
-                .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
-                .gravity_y = 0.5,
-                .margin = .{ .x = theme.spacing.sm, .y = 0, .w = theme.spacing.sm, .h = 0 },
-            });
-        } else if (p.current_url_len > 0) {
+        const show_title = titlebar_inset > 0 or @import("footer_pure.zig").showMediaTitleInControls(@import("builtin").os.tag == .macos);
+        if (show_title and !p.is_loading and (p.np_title_len > 0 or p.current_url_len > 0)) {
             var title_buf: [2048]u8 = undefined;
-            const title_len = p.getMediaTitle(&title_buf);
-            const clipped = title_buf[0..title_len];
-            _ = dvui.label(@src(), "{s}", .{@import("../core/text.zig").safeUtf8(clipped)}, .{
+            const title = if (p.np_title_len > 0) p.np_title[0..p.np_title_len] else p.playbackDisplayTitle(&title_buf);
+            _ = dvui.label(@src(), "{s}", .{@import("../core/text.zig").safeUtf8(title)}, .{
                 .expand = .horizontal,
                 .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
                 .gravity_y = 0.5,

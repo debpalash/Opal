@@ -115,6 +115,16 @@ const TrendFilter = enum {
             .lists => "",
         };
     }
+
+    fn anilistKind(self: TrendFilter) ?anilist_pure.BrowseKind {
+        return switch (self) {
+            .airing => .airing,
+            .top => .top,
+            .bypopularity => .popular,
+            .upcoming => .upcoming,
+            .lists => null,
+        };
+    }
 };
 var trend_filter: TrendFilter = .airing;
 
@@ -190,30 +200,40 @@ fn setMode(m: state.AnimeMode) void {
     state.app.anime.episode_count = 0;
     state.app.anime.last_fetch_s = 0; // bypass SWR on explicit switch
     fetched_mode = null; // force renderContent to re-dispatch
-    grid_page = 1; // restart infinite-scroll pagination for the new mode
-    more_available.store(false, .release);
-    search_request.cancel(&state.app.anime.is_loading); // drop stale in-flight workers
+    cancelCatalogRequest();
 }
 
 // ── Infinite-scroll pagination (mirrors comics.zig loadMoreResults). ──
-// Jikan paginates: the four grid fetchers request page 1, and loadMoreGrid()
-// fetches page grid_page+1 and APPENDS into results[] at the current end.
-// `more_available` is the parsed `has_next_page` flag from the last fetch;
-// `grid_page` is the highest page currently merged into results[].
+// Keep each catalog on the provider and filter that supplied its first page.
+const GridProvider = enum { jikan, jikan_top, anilist };
 var more_available: std.atomic.Value(bool) = .init(false);
 var grid_page: u32 = 1;
+var grid_provider: GridProvider = .jikan;
 
-/// True iff the Jikan `pagination.has_next_page` flag is set in `json`. A flat
-/// substring scan is enough — the field appears once, at the document root.
 fn parsePagination(json: []const u8) bool {
-    return std.mem.indexOf(u8, json, "\"has_next_page\":true") != null;
+    const fields = @import("cinemeta_pure.zig");
+    const start = fields.valueStart(json, "\"pagination\"") orelse return false;
+    if (json[start] != '{') return false;
+    const end = anime_pure.jsonObjectEnd(json, start) orelse return false;
+    const flag = fields.valueStart(json[start..end], "\"has_next_page\"") orelse return false;
+    return std.mem.startsWith(u8, json[start + flag .. end], "true");
+}
+
+fn publishGridPage(generation: u32, page: u32, provider: GridProvider, has_more: bool) bool {
+    anime_parse_mutex.lock();
+    defer anime_parse_mutex.unlock();
+    if (!search_request.isCurrent(generation)) return false;
+    grid_page = page;
+    grid_provider = provider;
+    more_available.store(has_more, .release);
+    return true;
 }
 
 /// Build the page-`page` Jikan URL for the *current* grid mode into `out`,
 /// reusing the exact URL strings the four fetch threads emit. Returns the
 /// formatted slice, or null on a bufPrint overflow. Search uses the snapshot
 /// in search_query_buf (already percent-encoded path is rebuilt here).
-fn buildGridUrl(out: []u8, mode: state.AnimeMode, page: u32) ?[]const u8 {
+fn buildGridUrl(out: []u8, mode: state.AnimeMode, page: u32, query: []const u8) ?[]const u8 {
     return switch (mode) {
         .trending => blk: {
             // The lists plugin ships its whole catalogue in one payload — there
@@ -227,12 +247,9 @@ fn buildGridUrl(out: []u8, mode: state.AnimeMode, page: u32) ?[]const u8 {
                 std.fmt.bufPrint(out, "{s}?filter={s}&limit=25&page={d}{s}", .{ jikan_api, fv, page, anime_pure.sfwSuffix(state.app.nsfw_filter_enabled) })) catch null;
         },
         .search => blk: {
-            anime_query_mutex.lock();
-            defer anime_query_mutex.unlock();
             var enc_buf: [768]u8 = undefined;
             var enc_len: usize = 0;
-            const qlen = @min(search_query_len, search_query_buf.len);
-            for (search_query_buf[0..qlen]) |c| {
+            for (query) |c| {
                 if (enc_len + 3 > enc_buf.len) break;
                 const pct: ?[2]u8 = switch (c) {
                     '%' => .{ '2', '5' },
@@ -274,71 +291,83 @@ fn buildGridUrl(out: []u8, mode: state.AnimeMode, page: u32) ?[]const u8 {
 
 /// Detached worker guard for the infinite-scroll appender.
 var grid_loading_more: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+var grid_more_failed: std.atomic.Value(bool) = .init(false);
 
 /// Fetch the next Jikan page for the current grid mode and APPEND it into
 /// results[] (mirrors comics.zig loadMoreResults). No-op unless the last fetch
 /// reported has_next_page, we're not already busy/loading, and there's room.
 pub fn loadMoreGrid() void {
+    anime_parse_mutex.lock();
+    defer anime_parse_mutex.unlock();
     if (!more_available.load(.acquire) or grid_loading_more.load(.acquire) or state.app.anime.is_loading.load(.acquire)) return;
     if (state.app.anime.result_count == 0 or state.app.anime.result_count >= state.app.anime.results.len) return;
-    if (grid_loading_more.swap(true, .acq_rel)) return;
-    const job = gridJob(search_request.current(), state.app.anime.mode, grid_page + 1) orelse {
+    const job = gridJob(search_request.current(), state.app.anime.mode, grid_page + 1) orelse return;
+    grid_more_failed.store(false, .release);
+    grid_loading_more.store(true, .release);
+    workers.spawn(loadMoreGridWorker, .{ job, grid_provider }) catch {
         grid_loading_more.store(false, .release);
-        return;
-    };
-    workers.spawn(loadMoreGridWorker, .{job}) catch {
-        grid_loading_more.store(false, .release);
+        grid_more_failed.store(true, .release);
     };
 }
 
-fn loadMoreGridWorker(job: GridJob) void {
-    const my_gen = job.generation;
-    const mode = job.mode;
-    defer if (search_request.isCurrent(my_gen)) grid_loading_more.store(false, .release);
+fn fetchGridPage(job: *const GridJob, provider: GridProvider, buf: []u8) ?[]const u8 {
+    if (provider == .anilist) {
+        const epoch = searchEpoch(job.generation);
+        const bytes = if (job.mode == .search)
+            anilist.fetchSearchPageWithCancellation(job.query[0..job.query_len], job.page, job.sfw, buf, epoch)
+        else blk: {
+            const kind = job.trend.anilistKind() orelse return null;
+            break :blk anilist.fetchBrowseWithCancellation(job.page, kind, job.sfw, buf, epoch);
+        };
+        return if (bytes > 0) buf[0..bytes] else null;
+    }
+    const url = if (provider == .jikan_top) job.fallback[0..job.fallback_len] else job.url[0..job.url_len];
+    return boundedSearchCurl(url, buf, 6, job.generation);
+}
 
-    const next_page = job.page;
-    const url = job.url[0..job.url_len];
+fn loadMoreGridWorker(job: GridJob, provider: GridProvider) void {
+    loadMoreGridWithFetch(job, provider, fetchGridPage);
+}
+
+fn loadMoreGridWithFetch(job: GridJob, provider: GridProvider, comptime fetch: anytype) void {
+    var success = false;
+    defer {
+        anime_parse_mutex.lock();
+        if (search_request.isCurrent(job.generation)) {
+            grid_more_failed.store(!success, .release);
+            grid_loading_more.store(false, .release);
+        }
+        anime_parse_mutex.unlock();
+        state.wakeUi();
+    }
 
     const buf = alloc.alloc(u8, 256 * 1024) catch return;
     defer alloc.free(buf);
-    if (mode == .trending and search_request.current() == my_gen) {
-        const kind: anilist_pure.BrowseKind = switch (job.trend) {
-            .airing => .airing,
-            .top => .top,
-            .bypopularity => .popular,
-            .upcoming => .upcoming,
-            .lists => return,
-        };
-        const bytes = anilist.fetchBrowseWithCancellation(next_page, kind, job.sfw, buf, searchEpoch(my_gen));
-        if (bytes > 0) {
-            const added = appendAniListPage(buf[0..bytes], my_gen, state.app.anime.result_count);
-            if (added > 0) {
-                grid_page = next_page;
-                more_available.store(anilist_pure.hasNextPage(buf[0..bytes]), .release);
-                logs.pushLog("info", "anime", "Next page loaded (AniList)", false);
+    var attempt: u8 = 0;
+    while (attempt < 3 and search_request.isCurrent(job.generation)) : (attempt += 1) {
+        if (fetch(&job, provider, buf)) |body| {
+            if (!search_request.isCurrent(job.generation)) return;
+            const offset = resultCount();
+            const is_anilist = provider == .anilist;
+            const added = if (is_anilist)
+                appendAniListPage(body, job.generation, offset)
+            else
+                parseJikanDataEx(body, job.generation, job.mode == .calendar, offset);
+            // A page can contain only duplicates or entries without MAL IDs.
+            // Advance past it if it was a valid catalog response.
+            const valid = added > 0 or (if (is_anilist)
+                anime_pure.anilistCatalogBody(alloc, body) != null
+            else
+                anime_pure.jikanCatalogBody(alloc, body) != null);
+            if (valid) {
+                const more = if (is_anilist) anilist_pure.hasNextPage(body) else parsePagination(body);
+                success = publishGridPage(job.generation, job.page, provider, more);
                 return;
             }
         }
-    }
-    var attempt: u8 = 0;
-    while (attempt < 3) : (attempt += 1) {
-        const body = boundedSearchCurl(url, buf, 6, my_gen) orelse {
-            if (attempt < 2) @import("../core/io_global.zig").sleep((250 + @as(u64, attempt) * 350) * std.time.ns_per_ms);
-            continue;
-        };
-        // Bail if a newer fetch (mode switch / fresh search) superseded us.
-        if (search_request.current() != my_gen) return;
-        const added = parseJikanDataEx(body, my_gen, mode == .calendar, state.app.anime.result_count);
-        if (added > 0) {
-            grid_page = next_page;
-            more_available.store(parsePagination(body), .release);
-            return;
-        }
         if (attempt < 2) @import("../core/io_global.zig").sleep((250 + @as(u64, attempt) * 350) * std.time.ns_per_ms);
     }
-    // A transient Jikan 5xx must not permanently mark the catalog complete.
-    // Keep the page retryable through the button / next viewport intersection.
-    logs.pushLog("warn", "anime", "Next anime page unavailable after 3 attempts — retry remains available", false);
+    if (search_request.isCurrent(job.generation)) logs.pushLog("warn", "anime", "Next anime page unavailable after 3 attempts — retry remains available", false);
 }
 
 /// Jikan season path component for the current AnimeSeasonSel (winter/…/fall).
@@ -504,10 +533,18 @@ const GridJob = struct {
     url_len: usize = 0,
     fallback: [256]u8 = undefined,
     fallback_len: usize = 0,
+    query: [256]u8 = undefined,
+    query_len: usize = 0,
 };
 fn gridJob(generation: u32, mode: state.AnimeMode, page: u32) ?GridJob {
     var job = GridJob{ .generation = generation, .page = page, .mode = mode, .sfw = state.app.nsfw_filter_enabled, .trend = trend_filter };
-    const url = buildGridUrl(&job.url, mode, page) orelse return null;
+    if (mode == .search) {
+        anime_query_mutex.lock();
+        defer anime_query_mutex.unlock();
+        job.query_len = search_query_len;
+        @memcpy(job.query[0..job.query_len], search_query_buf[0..job.query_len]);
+    }
+    const url = buildGridUrl(&job.url, mode, page, job.query[0..job.query_len]) orelse return null;
     job.url_len = url.len;
     if (mode == .trending and trend_filter.jikan().len > 0) {
         const fallback = std.fmt.bufPrint(&job.fallback, "https://api.jikan.moe/v4/top/anime?limit=25&page={d}{s}", .{ page, anime_pure.sfwSuffix(job.sfw) }) catch return null;
@@ -519,10 +556,24 @@ fn beginCatalogRequest() u32 {
     anime_parse_mutex.lock();
     defer anime_parse_mutex.unlock();
     const generation = search_request.begin(&state.app.anime.is_loading);
+    resetGridPagination();
     catalog_failed.store(false, .release);
-    grid_loading_more.store(false, .release);
     relations_request.cancel(&relations_busy);
     return generation;
+}
+
+fn cancelCatalogRequest() void {
+    anime_parse_mutex.lock();
+    defer anime_parse_mutex.unlock();
+    search_request.cancel(&state.app.anime.is_loading);
+    resetGridPagination();
+}
+
+fn resetGridPagination() void {
+    grid_page = 1;
+    more_available.store(false, .release);
+    grid_loading_more.store(false, .release);
+    grid_more_failed.store(false, .release);
 }
 
 pub fn loadTrendingAnime() void {
@@ -534,8 +585,6 @@ pub fn loadTrendingAnime() void {
     episode_request.cancel(&state.app.anime.episodes_loading);
     state.app.anime.episode_count = 0;
     state.app.anime.last_fetch_s = @import("browse_cache.zig").now(); // SWR stamp
-    grid_page = 1; // restart infinite-scroll pagination
-    more_available.store(false, .release);
     has_loaded_trending = true;
     // Trending owns the global generation too, so a stale in-flight search
     // worker won't overwrite freshly-loaded trending cards.
@@ -799,20 +848,17 @@ fn trendingThread(job: GridJob) void {
 
 fn trendingWithFetch(job: GridJob, comptime get: anytype, comptime browse: anytype) void {
     const my_gen = job.generation;
-    defer search_request.finish(my_gen, &state.app.anime.is_loading);
+    defer {
+        search_request.finish(my_gen, &state.app.anime.is_loading);
+        state.wakeUi();
+    }
     const buf = alloc.alloc(u8, 256 * 1024) catch return;
     defer alloc.free(buf);
 
-    const kind: anilist_pure.BrowseKind = switch (job.trend) {
-        .airing => .airing,
-        .top => .top,
-        .bypopularity => .popular,
-        .upcoming => .upcoming,
-        .lists => return,
-    };
+    const kind = job.trend.anilistKind() orelse return;
     var bytes = browse(job.page, kind, job.sfw, buf, searchEpoch(my_gen));
     var added = if (bytes > 0) appendAniListPage(buf[0..bytes], my_gen, 0) else 0;
-    const from_anilist = added > 0;
+    var provider: GridProvider = if (added > 0) .anilist else .jikan;
     if (search_request.current() != my_gen) return;
     if (added == 0) {
         bytes = get(job.url[0..job.url_len], buf, my_gen);
@@ -822,7 +868,10 @@ fn trendingWithFetch(job: GridJob, comptime get: anytype, comptime browse: anyty
     if (added == 0 and job.fallback_len > 0 and search_request.current() == my_gen) {
         bytes = get(job.fallback[0..job.fallback_len], buf, my_gen);
         if (bytes > 0) added = parseJikanData(buf[0..bytes], my_gen);
-        if (added > 0) logs.pushLog("warn", "anime", "Filtered catalogs unavailable — showing overall top", false);
+        if (added > 0) {
+            provider = .jikan_top;
+            logs.pushLog("warn", "anime", "Filtered catalogs unavailable — showing overall top", false);
+        }
     }
     if (search_request.current() != my_gen) return;
     if (added == 0) {
@@ -830,9 +879,10 @@ fn trendingWithFetch(job: GridJob, comptime get: anytype, comptime browse: anyty
         logs.pushLog("warn", "anime", "Anime catalog providers unavailable — retry remains available", false);
         return;
     }
-    more_available.store(if (from_anilist) anilist_pure.hasNextPage(buf[0..bytes]) else parsePagination(buf[0..bytes]), .release);
+    const more = if (provider == .anilist) anilist_pure.hasNextPage(buf[0..bytes]) else parsePagination(buf[0..bytes]);
+    if (!publishGridPage(my_gen, job.page, provider, more)) return;
     if (job.page == 1) putTrendingCache();
-    logs.pushLog("info", "anime", if (from_anilist) "Trending loaded (AniList)" else "Trending loaded (Jikan API)", false);
+    logs.pushLog("info", "anime", if (provider == .anilist) "Trending loaded (AniList)" else "Trending loaded (Jikan API)", false);
 }
 
 pub fn searchAnime(query: []const u8) void {
@@ -853,8 +903,6 @@ pub fn searchAnime(query: []const u8) void {
 
     // New generation for this search; the worker captures and re-checks it.
     const my_gen = beginCatalogRequest();
-    grid_page = 1; // restart infinite-scroll pagination
-    more_available.store(false, .release);
 
     // Keep the query for pagination and hand this worker an immutable copy.
     const safe_len = @min(query.len, search_query_buf.len);
@@ -895,8 +943,15 @@ const SearchJob = struct {
 };
 
 fn searchThread(job: SearchJob) void {
+    searchWithFetch(job, boundedSearchCurl, anilist.fetchSearchWithCancellation);
+}
+
+fn searchWithFetch(job: SearchJob, comptime get: anytype, comptime fallback: anytype) void {
     const my_gen = job.generation;
-    defer search_request.finish(my_gen, &state.app.anime.is_loading);
+    defer {
+        search_request.finish(my_gen, &state.app.anime.is_loading);
+        state.wakeUi();
+    }
     const query = job.query[0..job.query_len];
 
     const jikan_api = "https://api.jikan.moe/v4/anime";
@@ -931,11 +986,11 @@ fn searchThread(job: SearchJob) void {
 
     const buf = alloc.alloc(u8, 256 * 1024) catch return;
     defer alloc.free(buf);
-    if (boundedSearchCurl(url, buf, 10, my_gen)) |body| {
+    if (get(url, buf, 10, my_gen)) |body| {
         if (body.len > 0) {
             const added = parseJikanData(body, my_gen);
             if (added > 0) {
-                if (search_request.current() == my_gen) more_available.store(parsePagination(body), .release);
+                if (!publishGridPage(my_gen, job.page, .jikan, parsePagination(body))) return;
                 logs.pushLog("info", "anime", "Search done (Jikan API)", false);
                 return;
             }
@@ -947,9 +1002,9 @@ fn searchThread(job: SearchJob) void {
     // report success. AniList is independent and provides the same identifiers
     // needed by our existing Jikan episode path, so use it as a bounded fallback.
     if (search_request.current() != my_gen) return;
-    const bytes = anilist.fetchSearchWithCancellation(query, job.sfw, buf, searchEpoch(my_gen));
+    const bytes = fallback(query, job.sfw, buf, searchEpoch(my_gen));
     if (bytes > 0 and publishAniListSearch(buf[0..bytes], my_gen) > 0) {
-        more_available.store(false, .release);
+        if (!publishGridPage(my_gen, job.page, .anilist, anilist_pure.hasNextPage(buf[0..bytes]))) return;
         logs.pushLog("info", "anime", "Search done (AniList fallback)", false);
     } else {
         logs.pushLog("warn", "anime", "Anime search returned no results", false);
@@ -1039,8 +1094,6 @@ pub fn loadSeasonal() void {
     episode_request.cancel(&state.app.anime.episodes_loading);
     state.app.anime.episode_count = 0;
     state.app.anime.last_fetch_s = @import("browse_cache.zig").now();
-    grid_page = 1; // restart infinite-scroll pagination
-    more_available.store(false, .release);
     const my_gen = beginCatalogRequest();
 
     const job = gridJob(my_gen, .seasonal, 1) orelse {
@@ -1055,7 +1108,10 @@ pub fn loadSeasonal() void {
 
 fn seasonalThread(job: GridJob) void {
     const my_gen = job.generation;
-    defer search_request.finish(my_gen, &state.app.anime.is_loading);
+    defer {
+        search_request.finish(my_gen, &state.app.anime.is_loading);
+        state.wakeUi();
+    }
 
     const url = job.url[0..job.url_len];
     const buf = alloc.alloc(u8, 256 * 1024) catch return;
@@ -1063,7 +1119,7 @@ fn seasonalThread(job: GridJob) void {
     const body = boundedSearchCurl(url, buf, 10, my_gen) orelse return;
     if (body.len == 0) return;
     _ = parseJikanData(body, my_gen);
-    if (search_request.current() == my_gen) more_available.store(parsePagination(body), .release);
+    if (!publishGridPage(my_gen, job.page, .jikan, parsePagination(body))) return;
     logs.pushLog("info", "anime", "Seasonal loaded (Jikan API)", false);
 }
 
@@ -1077,8 +1133,6 @@ pub fn loadCalendar() void {
     episode_request.cancel(&state.app.anime.episodes_loading);
     state.app.anime.episode_count = 0;
     state.app.anime.last_fetch_s = @import("browse_cache.zig").now();
-    grid_page = 1; // restart infinite-scroll pagination
-    more_available.store(false, .release);
     const my_gen = beginCatalogRequest();
 
     const job = gridJob(my_gen, .calendar, 1) orelse {
@@ -1093,7 +1147,10 @@ pub fn loadCalendar() void {
 
 fn calendarThread(job: GridJob) void {
     const my_gen = job.generation;
-    defer search_request.finish(my_gen, &state.app.anime.is_loading);
+    defer {
+        search_request.finish(my_gen, &state.app.anime.is_loading);
+        state.wakeUi();
+    }
 
     const url = job.url[0..job.url_len];
     const buf = alloc.alloc(u8, 256 * 1024) catch return;
@@ -1103,7 +1160,7 @@ fn calendarThread(job: GridJob) void {
     // parseJikanData handles the cards; pass with_broadcast so it also extracts
     // each item's broadcast.string into anime.broadcast[] (aligned to index).
     _ = parseJikanDataEx(body, my_gen, true, 0);
-    if (search_request.current() == my_gen) more_available.store(parsePagination(body), .release);
+    if (!publishGridPage(my_gen, job.page, .jikan, parsePagination(body))) return;
     logs.pushLog("info", "anime", "Calendar loaded (Jikan API)", false);
 }
 
@@ -1994,8 +2051,6 @@ pub fn jumpToAnime(mal_id: []const u8) void {
     state.app.anime.episode_count = 0;
     // New generation so any in-flight grid fetch can't clobber results[0].
     const my_gen = beginCatalogRequest();
-    grid_page = 1; // single-anime view has no further pages
-    more_available.store(false, .release);
 
     const S = struct {
         var id_buf: [16]u8 = undefined;
@@ -2446,8 +2501,6 @@ pub fn loadScraperPopular() void {
     episode_request.cancel(&state.app.anime.episodes_loading);
     state.app.anime.episode_count = 0;
     const my_gen = beginCatalogRequest();
-    grid_page = 1;
-    more_available.store(false, .release);
     anime_query_mutex.lock();
     search_query_len = 0; // empty query → popular
     anime_query_mutex.unlock();
@@ -3125,7 +3178,7 @@ pub fn renderContent() void {
     if (state.app.anime.mode == .mylist) {
         renderContinueGrid();
     } else {
-        renderGallery();
+        renderGallery(loadMoreGrid);
     }
 }
 
@@ -3466,9 +3519,7 @@ fn syncNsfwFilter() void {
         fetched_nsfw_filter = enabled;
         fetched_mode = null;
         state.app.anime.last_fetch_s = 0;
-        grid_page = 1;
-        more_available.store(false, .release);
-        search_request.cancel(&state.app.anime.is_loading);
+        cancelCatalogRequest();
         anime_schedule.refresh();
         clear_for_safe_refresh = enabled;
     }
@@ -3884,8 +3935,9 @@ fn toolbarAction(id: usize, label: []const u8, icon: []const u8, active: bool) b
 // Gallery Grid & Poster Cards
 // ══════════════════════════════════════════════════════════
 
-fn renderGallery() void {
-    if (state.app.anime.result_count == 0 and !state.app.anime.is_loading.load(.acquire)) {
+fn renderGallery(comptime load_more: fn () void) void {
+    const total = resultCount();
+    if (total == 0 and !state.app.anime.is_loading.load(.acquire)) {
         const failed = catalog_failed.load(.acquire);
         components.emptyState(icons.tvg.lucide.sparkles, if (failed) "Anime catalog unavailable" else "No anime found", if (failed) "Try again in a moment." else "Try another search or trending filter.");
         if (components.actionButton(@src(), "Retry", .secondary, 89201)) {
@@ -3905,7 +3957,6 @@ fn renderGallery() void {
     const grid = gridColumns(avail_w);
     const cols: usize = grid.count;
     const card_w: f32 = @max(100, grid.card_w);
-    const total = state.app.anime.result_count;
     if (total == 0) {
         media_card.skeletonGrid(@src(), 68000, cols, card_w, .poster, GRID_FOOTER, 3);
         return;
@@ -3957,10 +4008,9 @@ fn renderGallery() void {
     // When it scrolls near the bottom (viewport within 1.5 viewports of the
     // content end) we kick the next-page appender; the row also doubles as a
     // tap-to-load affordance. Only shown while there's a next page AND room.
-    if (more_available.load(.acquire) and state.app.anime.result_count > 0 and
-        state.app.anime.result_count < state.app.anime.results.len)
-    {
+    if (more_available.load(.acquire) and total < state.app.anime.results.len) {
         const busy = grid_loading_more.load(.acquire);
+        const failed = grid_more_failed.load(.acquire);
         if (busy) {
             dvui.spinner(@src(), .{
                 .color_text = .{ .color = theme.colors.accent },
@@ -3968,16 +4018,16 @@ fn renderGallery() void {
                 .gravity_x = 0.5,
                 .margin = .{ .x = 3, .y = 8, .w = 3, .h = 12 },
             });
-        } else if (browse_filters.item(@src(), .{ .id = 80002, .label = "More", .icon = icons.tvg.lucide.@"chevrons-down", .presentation = .label })) {
-            loadMoreGrid(); // tap fallback
+        } else if (browse_filters.item(@src(), .{ .id = 80002, .label = if (failed) "Retry loading more" else "More", .icon = icons.tvg.lucide.@"chevrons-down", .presentation = .label })) {
+            load_more(); // tap fallback
         }
 
         // Auto-trigger when the user scrolls near the bottom (within 1.5 view-
         // ports of the content end), so it feels infinite without a click.
         const si = scroll.si;
-        const max_scroll = si.scrollMax(.vertical);
-        if (max_scroll <= 0 or si.viewport.y >= max_scroll - si.viewport.h * 1.5) {
-            loadMoreGrid();
+        const grid_height = row_h * @as(f32, @floatFromInt(total_rows));
+        if (!busy and !failed and si.viewport.h > 0 and grid_height - si.viewport.y <= si.viewport.h * 2.5) {
+            load_more();
         }
     }
 }
@@ -4536,6 +4586,111 @@ test "Anime provider trending does not wait for Jikan when AniList has cards" {
     try std.testing.expectEqualStrings("Cowboy Bebop", state.app.anime.results[0].name[0..state.app.anime.results[0].name_len]);
     try std.testing.expect(more_available.load(.acquire));
     try std.testing.expect(!state.app.anime.is_loading.load(.acquire));
+}
+
+test "Anime provider search can continue after falling back to AniList" {
+    const Fixture = struct {
+        fn get(_: []const u8, _: []u8, _: u32, _: u32) ?[]const u8 {
+            return null;
+        }
+        fn search(_: []const u8, _: bool, out: []u8, _: ?bounded_process.CancelEpoch) usize {
+            const json = "{\"data\":{\"Page\":{\"pageInfo\":{\"hasNextPage\" : true},\"media\":[{\"id\":1,\"idMal\":1,\"title\":{\"romaji\":\"Cowboy Bebop\"}}]}}}";
+            @memcpy(out[0..json.len], json);
+            return json.len;
+        }
+        fn page(job: *const GridJob, provider: GridProvider, _: []u8) ?[]const u8 {
+            std.debug.assert(provider == .anilist and job.mode == .search);
+            std.debug.assert(std.mem.eql(u8, job.query[0..job.query_len], "Cowboy"));
+            return switch (job.page) {
+                2 => "{\"data\":{\"Page\":{\"pageInfo\":{\"hasNextPage\":true},\"media\":[{\"id\":1,\"idMal\":1,\"title\":{\"romaji\":\"Cowboy Bebop\"}}]}}}",
+                3 => "{\"data\":{\"Page\":{\"pageInfo\":{\"hasNextPage\":false},\"media\":[{\"id\":2,\"idMal\":2,\"title\":{\"romaji\":\"Cowboy Bebop: The Movie\"}}]}}}",
+                else => unreachable,
+            };
+        }
+    };
+    logs.logs_allocator = alloc;
+    defer logs.deinit();
+    const saved_count = state.app.anime.result_count;
+    const saved_rows = state.app.anime.results[0..2].*;
+    defer {
+        state.app.anime.result_count = saved_count;
+        state.app.anime.results[0..2].* = saved_rows;
+        cancelCatalogRequest();
+    }
+    const gen = beginCatalogRequest();
+    var job = SearchJob{ .generation = gen, .query_len = 6 };
+    @memcpy(job.query[0..6], "Cowboy");
+    searchWithFetch(job, Fixture.get, Fixture.search);
+    try std.testing.expectEqual(@as(usize, 1), resultCount());
+    try std.testing.expect(hasMoreGrid());
+    try std.testing.expectEqual(GridProvider.anilist, grid_provider);
+
+    var next = GridJob{ .generation = gen, .mode = .search, .sfw = true, .page = grid_page + 1, .trend = .airing, .query_len = job.query_len };
+    @memcpy(next.query[0..next.query_len], job.query[0..job.query_len]);
+    loadMoreGridWithFetch(next, grid_provider, Fixture.page);
+    try std.testing.expectEqual(@as(usize, 1), resultCount());
+    try std.testing.expect(hasMoreGrid());
+    next.page = grid_page + 1;
+    loadMoreGridWithFetch(next, grid_provider, Fixture.page);
+    try std.testing.expectEqual(@as(usize, 2), resultCount());
+    try std.testing.expectEqualStrings("Cowboy Bebop: The Movie", state.app.anime.results[1].name[0..state.app.anime.results[1].name_len]);
+    try std.testing.expect(!hasMoreGrid());
+}
+
+test "Anime provider Jikan pagination reads the top-level pagination flag" {
+    try std.testing.expect(parsePagination("{\"pagination\":{\"has_next_page\" : true},\"data\":[]}"));
+    try std.testing.expect(!parsePagination("{\"pagination\":{\"has_next_page\":false},\"data\":[{\"has_next_page\":true}]}"));
+}
+
+pub fn verifyNativeScrollForTest(comptime capture: anytype) !void {
+    if (!@import("builtin").is_test) @compileError("Native fixture is test-only");
+    const Fixture = struct {
+        var frame: usize = 0;
+
+        fn setup() !void {
+            var rows: [25]state.AnimeResult = @splat(.{});
+            for (&rows) |*row| {
+                @memcpy(row.name[0..10], "First page");
+                row.name_len = 10;
+            }
+            frame = 0;
+            const generation = beginCatalogRequest();
+            setNativeFixtureForTest(&rows);
+            try std.testing.expect(publishGridPage(generation, 1, .anilist, true));
+        }
+
+        fn page(job: *const GridJob, provider: GridProvider, _: []u8) ?[]const u8 {
+            std.debug.assert(job.page == 2 and provider == .anilist);
+            return "{\"data\":{\"Page\":{\"pageInfo\":{\"hasNextPage\":false},\"media\":[{\"id\":26,\"idMal\":26,\"title\":{\"romaji\":\"Second page\"}}]}}}";
+        }
+
+        fn more() void {
+            const job = gridJob(search_request.current(), .trending, grid_page + 1).?;
+            loadMoreGridWithFetch(job, grid_provider, page);
+        }
+
+        fn draw() !void {
+            components.beginFrame();
+            if (frame == 3) {
+                try std.testing.expectEqual(@as(usize, 25), resultCount());
+                const win = dvui.currentWindow();
+                _ = try win.addEventMouseMotion(.{ .pt = dvui.windowRectPixels().center() });
+                _ = try win.addEventMouseWheel(-4000, .vertical, null);
+            }
+            renderGallery(more);
+            if (frame == 7) {
+                try std.testing.expectEqual(@as(usize, 26), resultCount());
+                try std.testing.expect(!hasMoreGrid());
+            }
+            frame += 1;
+        }
+
+        fn cleanup() void {
+            setNativeFixtureForTest(&.{});
+            cancelCatalogRequest();
+        }
+    };
+    try capture(620, 480, "anime-paginated-scroll", Fixture.setup, Fixture.draw, Fixture.cleanup);
 }
 
 test "Anime provider failed empty trending does not retry each frame" {
