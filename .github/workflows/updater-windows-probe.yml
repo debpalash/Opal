@@ -1,0 +1,28 @@
+name: Windows updater probe
+
+on:
+  pull_request:
+    paths:
+      - tests/test_updater_windows_release.py
+      - .github/workflows/updater-windows-probe.yml
+
+jobs:
+  published-update:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download the published old app and check the live update
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.9.8 -R debpalash/Opal -p 'opal-0.9.8-windows-x86_64.zip' -D probe
+          gh release download v0.9.9 -R debpalash/Opal -p 'SHA256SUMS.txt' -D probe
+          Expand-Archive probe/opal-0.9.8-windows-x86_64.zip probe/unpacked
+          $old = Get-ChildItem probe/unpacked -Recurse -Filter opal.exe | Select-Object -First 1
+          if (!$old) { throw 'The old executable is missing' }
+          python tests/test_updater_windows_release.py $old.FullName probe/SHA256SUMS.txt
