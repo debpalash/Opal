@@ -194,6 +194,40 @@ pub fn comicBookViewer(body: []const u8) ?ComicViewer {
     return .{ .directory = dir, .pages = pages, .image_origin = comicBookImageOrigin(body, dir) };
 }
 
+pub const ComicViewerToken = struct { expiry: [14]u8, signature: [32]u8 };
+
+pub fn comicBookTokenUrl(out: []u8, directory: []const u8) ?[]const u8 {
+    const id = directory[(std.mem.lastIndexOfScalar(u8, directory, '/') orelse return null) + 1 ..];
+    if (!comicBookHex(id)) return null;
+    return std.fmt.bufPrint(out, "https://comicbookplus.com/vt.php?h={s}", .{id}) catch null;
+}
+
+fn comicBookHex(value: []const u8) bool {
+    if (value.len != 32) return false;
+    for (value) |ch| if (!std.ascii.isDigit(ch) and (ch < 'a' or ch > 'f')) return false;
+    return true;
+}
+
+pub fn comicBookToken(alloc: std.mem.Allocator, body: []const u8) ?ComicViewerToken {
+    const doc = std.json.parseFromSlice(struct { e: []const u8, s: []const u8 }, alloc, body, .{
+        .ignore_unknown_fields = true,
+    }) catch return null;
+    defer doc.deinit();
+    const data = doc.value;
+    if (data.e.len != 14 or !comicBookHex(data.s)) return null;
+    for (data.e) |ch| if (!std.ascii.isDigit(ch)) return null;
+    return .{ .expiry = data.e[0..14].*, .signature = data.s[0..32].* };
+}
+
+pub fn comicBookPageUrl(out: []u8, origin: []const u8, viewer: ComicViewer, page: usize, token: ?ComicViewerToken) ?[]const u8 {
+    if (token) |t| {
+        if (page > 0) return std.fmt.bufPrint(out, "{s}/{s}/{d}.jpg?e={s}&s={s}", .{
+            origin, viewer.directory, page, &t.expiry, &t.signature,
+        }) catch null;
+    }
+    return std.fmt.bufPrint(out, "{s}/{s}/{d}.jpg", .{ origin, viewer.directory, page }) catch null;
+}
+
 test "installed novel search encodes queries and paginates" {
     var out: [1024]u8 = undefined;
     try std.testing.expectEqualStrings("https://rr.test/fictions/search?title=x%26y&page=2", novelSearchUrl(&out, "https://rr.test/", "royalroad", "x&y", 2).?);
@@ -244,4 +278,17 @@ test "ComicBookPlus follows the publisher's actual next-page route" {
     var out: [1024]u8 = undefined;
     try std.testing.expectEqualStrings("https://cbp.test/?cbplus=latestuploads", comicSearchUrl(&out, "https://cbp.test", "comicbookplus", "", 1).?);
     try std.testing.expectEqualStrings("https://cbp.test/?cbplus=latestuploads_l_n_1", comicSearchUrl(&out, "https://cbp.test", "comicbookplus", "", 2).?);
+}
+
+test "ComicBookPlus uses the public viewer token only for pages after the cover" {
+    const signature = "1234567890abcdef1234567890abcdef";
+    const directory = "viewer/17/" ++ signature;
+    const token = comicBookToken(std.testing.allocator, "{\"e\":\"20261207101500\",\"s\":\"" ++ signature ++ "\"}").?;
+    const viewer: ComicViewer = .{ .directory = directory, .pages = 2 };
+    const origin = "https://box01.comicbookplus.com";
+    var out: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("https://comicbookplus.com/vt.php?h=" ++ signature, comicBookTokenUrl(&out, directory).?);
+    try std.testing.expectEqualStrings(origin ++ "/" ++ directory ++ "/0.jpg", comicBookPageUrl(&out, origin, viewer, 0, token).?);
+    try std.testing.expectEqualStrings(origin ++ "/" ++ directory ++ "/1.jpg?e=20261207101500&s=" ++ signature, comicBookPageUrl(&out, origin, viewer, 1, token).?);
+    try std.testing.expect(comicBookToken(std.testing.allocator, "{\"e\":\"20261207101500\",\"s\":\"broken\"}") == null);
 }

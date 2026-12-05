@@ -745,7 +745,8 @@ fn fetchComicThread(gen: u32) void {
     inline for (.{ "weebcentral", "comicbookplus" }) |id| {
         const scheme = id ++ ":";
         if (std.mem.startsWith(u8, url, scheme)) {
-            const ok = loadExpandedComic(id, url[scheme.len..]);
+            const ok = loadExpandedComic(id, url[scheme.len..], gen);
+            if (state.app.comic.dl_gen.load(.acquire) != gen) return;
             state.app.comic.is_loading.store(false, .release);
             if (ok) downloadPages(gen) else logs.pushLog("error", "comics", "Reading source returned no pages", true);
             return;
@@ -2680,7 +2681,7 @@ fn fetchExpandedReadingHtml(id: []const u8, url: []const u8, out: []u8) usize {
     return if (result.ok()) result.body.len else 0;
 }
 
-fn loadExpandedComic(id: []const u8, raw_detail: []const u8) bool {
+fn loadExpandedComic(id: []const u8, raw_detail: []const u8, gen: u32) bool {
     const raw_base = @import("../core/source_config.zig").get(id, "base") orelse return false;
     var base_buf: [512]u8 = undefined;
     if (raw_base.len > base_buf.len) return false;
@@ -2695,8 +2696,27 @@ fn loadExpandedComic(id: []const u8, raw_detail: []const u8) bool {
         const n = fetchExpandedReadingHtml(id, detail, body);
         const viewer = expanded.comicBookViewer(body[0..n]) orelse return false;
         const image_origin = viewer.image_origin orelse std.mem.trimEnd(u8, base, "/");
+        const official_host = std.ascii.eqlIgnoreCase(image_origin, "https://box01.comicbookplus.com") or
+            std.ascii.eqlIgnoreCase(image_origin, "https://comicbookplus.com");
+        // The public viewer obtains a per-issue token for pages after the cover.
+        // Unsigned requests can return a publisher placeholder with HTTP 200.
+        const token = if (official_host and viewer.pages > 1) blk: {
+            var endpoint_buf: [128]u8 = undefined;
+            const endpoint = expanded.comicBookTokenUrl(&endpoint_buf, viewer.directory) orelse return false;
+            @import("../core/rate_limit.zig").acquireUrl(endpoint, 2.0);
+            var response: [1024]u8 = undefined;
+            const json = @import("reliable_fetch.zig").fetch(endpoint, &response, .{
+                .referer = detail,
+                .user_agent = @import("../core/app_meta.zig").user_agent_with_url,
+                .timeout_secs = 15,
+                .cancel_epoch = .{ .epoch32 = .{ .value = &state.app.comic.dl_gen, .expected = gen } },
+                .https_only = true,
+            }) orelse return false;
+            break :blk expanded.comicBookToken(alloc, json) orelse return false;
+        } else null;
+        if (state.app.comic.dl_gen.load(.acquire) != gen) return false;
         for (0..@min(viewer.pages, state.app.comic.page_urls.len)) |i| {
-            const image = std.fmt.bufPrint(&state.app.comic.page_urls[i], "{s}/{s}/{d}.jpg", .{ image_origin, viewer.directory, i }) catch return false;
+            const image = expanded.comicBookPageUrl(&state.app.comic.page_urls[i], image_origin, viewer, i, token) orelse return false;
             state.app.comic.page_url_lens[i] = image.len;
             count += 1;
         }
