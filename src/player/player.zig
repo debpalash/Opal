@@ -509,6 +509,7 @@ pub const MediaPlayer = struct {
     /// Keep one extractor retry armed when direct YouTube stream resolution
     /// cannot expose a playable rendition.
     youtube_default_retry_pending: bool = false,
+    youtube_login_challenge: bool = false,
     /// True while the low-latency combined YouTube rendition is active. The
     /// footer reports its real resolution instead of the adaptive preference.
     youtube_fast_active: bool = false,
@@ -990,6 +991,7 @@ pub const MediaPlayer = struct {
         self.current_header_fields_len = 0;
         self.current_loopback_stream = false;
         self.youtube_default_retry_pending = false;
+        self.youtube_login_challenge = false;
         self.youtube_fast_active = false;
         self.youtube_quality_fallback_pending = false;
         self.youtube_proxy_handle = @import("youtube_range_proxy.zig").invalid_handle;
@@ -1759,6 +1761,7 @@ pub const MediaPlayer = struct {
         // options before this runs (see the torrent readiness gate below).
         self.last_good_pos_secs = 0.0;
         self.playback_origin = request.origin;
+        self.youtube_login_challenge = false;
         self.pending_episode_http_status = null;
         self.missing_episode_http_status = null;
         self.queue_item_id = if (request.origin == .queue) request.queue_item_id else -1;
@@ -2680,8 +2683,7 @@ pub const MediaPlayer = struct {
         // in a tested pure module so the exact -f string is covered.
         const ytdl_format = @import("ytdl_format_pure.zig");
         const active_fmt = ytdl_format.formatFor(state.app.ytdl_format_idx);
-        // Use bundled yt-dlp if available, else fall back to system
-        const ytdl_path = ytdlp.getPath() orelse "yt-dlp";
+        const ytdl_path = ytdlp.binary();
 
         // ytdl-format is a top-level mpv option
         _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "ytdl-format", active_fmt.ptr);
@@ -2715,9 +2717,7 @@ pub const MediaPlayer = struct {
         var raw_buf: [400]u8 = undefined;
         if (ytdl_opts.buildRawOptions(.{
             .proxy = state.app.proxy_url[0..state.app.proxy_url_len],
-            // Additive (deno stays yt-dlp's default); a missing node only
-            // reproduces the "no JS runtime" warning, so no probing needed.
-            .js_runtime = "node",
+            .js_runtime = @import("../services/ytdlp.zig").jsRuntime(),
             .youtube_compatible = fast,
         }, &raw_buf)) |raw| {
             var raw_z: [401]u8 = undefined;
@@ -3478,6 +3478,7 @@ pub fn updateTorrentBackgroundTasks() void {
                 if (playback_load.unpauseOnFileLoaded(p.restore_session_position != null))
                     _ = c.mpv.mpv_set_property_string(p.mpv_ctx, "pause", "no");
                 p.youtube_default_retry_pending = false;
+                p.youtube_login_challenge = false;
                 p.youtube_quality_fallback_pending = false;
                 p.load_error_len = 0;
                 if (p.restore_session_position != null or p.provider_resume_position != null or state.app.playing_episode.armed) {
@@ -3618,7 +3619,12 @@ pub fn updateTorrentBackgroundTasks() void {
 
                     const detail = std.mem.span(c.mpv.mpv_error_string(ended.@"error"));
                     var error_buf: [256]u8 = undefined;
-                    const message = if (p.missingEpisode()) p.missingEpisodeMessage() else std.fmt.bufPrint(&error_buf, "Could not play this media: {s}", .{detail}) catch "Could not play this media";
+                    const message = if (p.missingEpisode())
+                        p.missingEpisodeMessage()
+                    else if (p.youtube_login_challenge)
+                        @import("../services/youtube_player_pure.zig").login_challenge_message
+                    else
+                        std.fmt.bufPrint(&error_buf, "Could not play this media: {s}", .{detail}) catch "Could not play this media";
                     p.setLoadError(message);
                 }
                 if (ended.reason != c.mpv.MPV_END_FILE_REASON_EOF) continue;
@@ -3903,6 +3909,17 @@ pub fn updateTorrentBackgroundTasks() void {
                 const level = if (log_msg.*.level != null) std.mem.span(log_msg.*.level) else "info";
                 const text = if (log_msg.*.text != null) std.mem.span(log_msg.*.text) else "";
                 const is_err = std.mem.eql(u8, level, "error") or std.mem.eql(u8, level, "fatal") or std.mem.eql(u8, level, "warn");
+                if (std.mem.eql(u8, prefix, "ytdl_hook")) {
+                    const yt = @import("../services/youtube_player_pure.zig");
+                    if (yt.videoId(p.current_url[0..p.current_url_len])) |video_id| {
+                        if (yt.isLoginChallenge(prefix, text, video_id)) {
+                            p.youtube_login_challenge = true;
+                            // MPV can deliver its generic failure before the extractor diagnostic.
+                            if (std.mem.startsWith(u8, p.load_error[0..p.load_error_len], "Could not play this media"))
+                                p.setLoadError(yt.login_challenge_message);
+                        }
+                    }
+                }
                 if (p.playback_origin == .podcast) {
                     const line = std.mem.trim(u8, text, " \t\r\n");
                     if (std.mem.eql(u8, prefix, "ffmpeg")) {

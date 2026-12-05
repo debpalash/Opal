@@ -742,7 +742,7 @@ pub fn installStarterPack() StarterInstall {
         "apibay",      "one337x",       "yts",      "eztv",
         "bitsearch",   "solidtorrents", "therarbg", "torrentgalaxy",
         "torrentscsv", "limetorrents",  "torlock",  "nyaa",
-        "torrentio",   "subsplease",
+        "torrentio",   "subsplease",    "knaben",   "publicdomaintorrents",
     };
     var result: StarterInstall = .{};
     for (plugins[0..plugin_count]) |*pl| {

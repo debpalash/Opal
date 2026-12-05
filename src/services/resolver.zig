@@ -2932,7 +2932,7 @@ fn resolveYts(query_buf: [256]u8, qlen: usize) void {
 ///
 /// They differ ONLY in the `path` template shipped in the manifest:
 ///   Jackett    /api/v2.0/indexers/{indexer}/results/torznab/api   (the default)
-///   Prowlarr   /api/v1/indexer/{indexer}/newznab                  (numeric id)
+///   Prowlarr   /api/v1/search for all torrent indexers, or /api/v1/indexer/{indexer}/newznab
 ///   bitmagnet  /torznab/api
 ///
 /// Every installed one is queried; a user may well run both a generic Torznab
@@ -3083,48 +3083,30 @@ fn resolveTorznabId(src_id: []const u8, query_buf: [256]u8, qlen: usize) void {
     const sc = @import("../core/source_config.zig");
     const tz = @import("torznab_pure.zig");
 
-    // Endpoint migrated to opal-plugins — inert until the user installs "torznab".
-    // get() returns a slice into a static table that reload() can mutate, so copy
-    // every config value into a local buffer before issuing the next get().
-    // Presence check only — mirrors.fetch() re-reads base (and `mirrors`) itself
-    // and hands each candidate host to the URL builder below.
-    const base_raw = sc.get(src_id, "base") orelse return;
-    if (base_raw.len == 0 or base_raw.len > 512) return;
-
+    // Origin and mirror selection are handled by mirrors.fetch().
+    var base_buf: [512]u8 = undefined;
+    const base = sc.copyValue(src_id, "base", &base_buf) orelse return;
+    if (base.len == 0) return;
     var key_buf: [256]u8 = undefined;
-    var key_len: usize = 0;
-    if (sc.get(src_id, "apikey")) |k| {
-        if (k.len > 0 and k.len <= key_buf.len) {
-            @memcpy(key_buf[0..k.len], k);
-            key_len = k.len;
-        }
-    }
+    const key = sc.copyValue(src_id, "apikey", &key_buf) orelse "";
 
     var idx_buf: [64]u8 = undefined;
-    var indexer: []const u8 = "all"; // default: query every configured indexer
-    if (sc.get(src_id, "indexer")) |ix| {
-        if (ix.len > 0 and ix.len <= idx_buf.len) {
-            @memcpy(idx_buf[0..ix.len], ix);
-            indexer = idx_buf[0..ix.len];
-        }
-    }
+    const indexer = sc.copyValue(src_id, "indexer", &idx_buf) orelse "";
 
     // Path template — absent means Jackett's shape, which is what the hardcoded
     // URL used to be, so existing installs are unaffected.
     var path_buf: [512]u8 = undefined;
-    var path: []const u8 = "";
-    if (sc.get(src_id, "path")) |p| {
-        if (p.len > 0 and p.len <= path_buf.len) {
-            @memcpy(path_buf[0..p.len], p);
-            path = path_buf[0..p.len];
-        }
-    }
+    const path = sc.copyValue(src_id, "path", &path_buf) orelse "";
 
     // Percent-encode the query + apikey (both go in the query string) per CLAUDE.md.
     var q_enc: [512]u8 = undefined;
     const enc_q = @import("../core/http.zig").urlEncode(query, &q_enc);
+    if (std.mem.eql(u8, src_id, "prowlarr") and (indexer.len == 0 or std.mem.eql(u8, indexer, "all"))) {
+        resolveProwlarr(enc_q, key);
+        return;
+    }
     var k_enc: [512]u8 = undefined;
-    const enc_k = @import("../core/http.zig").urlEncode(key_buf[0..key_len], &k_enc);
+    const enc_k = @import("../core/http.zig").urlEncode(key, &k_enc);
 
     // Heap, not stack: a Torznab response with many indexers can be large; keep
     // it off this spawned worker's 512 KB stack.
@@ -3145,7 +3127,7 @@ fn resolveTorznabId(src_id: []const u8, query_buf: [256]u8, qlen: usize) void {
         enc_k: []const u8,
         enc_q: []const u8,
     };
-    const ctx = Ctx{ .path = path, .indexer = indexer, .enc_k = enc_k, .enc_q = enc_q };
+    const ctx = Ctx{ .path = path, .indexer = if (indexer.len == 0) "all" else indexer, .enc_k = enc_k, .enc_q = enc_q };
     const build = struct {
         fn f(cx: Ctx, host: []const u8, url_buf: []u8) ?[]const u8 {
             return tz.buildSearchUrl(host, cx.path, cx.indexer, cx.enc_k, cx.enc_q, url_buf);
@@ -3155,6 +3137,7 @@ fn resolveTorznabId(src_id: []const u8, query_buf: [256]u8, qlen: usize) void {
     const body = @import("../core/mirrors.zig").fetch(src_id, page_buf, .{
         .timeout_secs = 12,
         .user_agent = @import("../core/app_meta.zig").user_agent,
+        .cancel_epoch = workerCancellation(),
     }, ctx, build) orelse {
         noteWorkerOutcome(.transport_failed);
         return;
@@ -3209,6 +3192,55 @@ fn resolveTorznabId(src_id: []const u8, query_buf: [256]u8, qlen: usize) void {
 
     if (found > 0) {
         logs.pushLog("info", "resolver", "torznab results found", false);
+    }
+}
+
+fn resolveProwlarr(encoded_query: []const u8, key: []const u8) void {
+    const tz = @import("torznab_pure.zig");
+    const buffer = alloc.alloc(u8, 2 * 1024 * 1024) catch {
+        noteWorkerOutcome(.failed);
+        return;
+    };
+    defer alloc.free(buffer);
+    const build = struct {
+        fn url(q: []const u8, base: []const u8, out: []u8) ?[]const u8 {
+            return tz.prowlarrSearchUrl(base, q, out);
+        }
+    }.url;
+    const headers = [_]std.http.Header{.{ .name = "X-Api-Key", .value = key }};
+    const body = @import("../core/mirrors.zig").fetch("prowlarr", buffer, .{
+        .timeout_secs = 20,
+        .max_response = buffer.len,
+        .accept = "application/json",
+        .extra_headers = if (key.len == 0) &.{} else &headers,
+        .cancel_epoch = workerCancellation(),
+    }, encoded_query, build) orelse {
+        noteWorkerOutcome(.transport_failed);
+        return;
+    };
+    const parsed = std.json.parseFromSlice([]tz.ProwlarrRelease, alloc, body, .{ .ignore_unknown_fields = true }) catch {
+        noteWorkerOutcome(.parse_failed);
+        return;
+    };
+    defer parsed.deinit();
+    for (parsed.value) |release| {
+        const title = release.title orelse continue;
+        const link = release.link() orelse continue;
+        var item: ResolvedItem = std.mem.zeroes(ResolvedItem);
+        if (title.len == 0 or link.len > item.url.len) continue;
+        item.source = .torrent;
+        item.provider = search_view.Provider.init("prowlarr");
+        copyField(&item.name, &item.name_len, title);
+        copyField(&item.url, &item.url_len, link);
+        item.quality = detectQuality(title);
+        item.seeds = @intCast(std.math.clamp(release.seeders orelse 0, 0, std.math.maxInt(u16)));
+        item.leech = @intCast(std.math.clamp(release.leechers orelse 0, 0, std.math.maxInt(u16)));
+        item.size_bytes = @intCast(@max(0, release.size orelse 0));
+        var detail: [128]u8 = undefined;
+        const indexer = release.indexer orelse "Prowlarr";
+        const description = std.fmt.bufPrint(&detail, "Torrent · {s} · {d} seeds", .{ indexer, item.seeds }) catch "Torrent · Prowlarr";
+        copyField(&item.detail, &item.detail_len, description);
+        _ = pushResult(item);
     }
 }
 

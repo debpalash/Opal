@@ -709,7 +709,14 @@ pub fn renderGrid() !void {
                     if (!p.missingEpisode() and components.actionButton(@src(), "Try again", .primary, i + 5604)) {
                         _ = p.retryCurrentLoad();
                     }
-                    if (p.source_search_query_len > 0 and components.actionButton(@src(), "Choose another source", .secondary, i + 5606)) {
+                    const yt_id = @import("../services/youtube_player_pure.zig").videoId(p.current_url[0..p.current_url_len]);
+                    if (yt_id) |id| {
+                        if (components.actionButton(@src(), "Open on YouTube", .secondary, i + 5606)) {
+                            var watch_buf: [64]u8 = undefined;
+                            const watch = std.fmt.bufPrint(&watch_buf, "https://www.youtube.com/watch?v={s}", .{id}) catch unreachable;
+                            @import("settings.zig").openExternal(watch);
+                        }
+                    } else if (p.source_search_query_len > 0 and components.actionButton(@src(), "Choose another source", .secondary, i + 5606)) {
                         _ = @import("../services/resolver.zig").chooseAnotherSource(p);
                     }
                     if (components.actionButton(@src(), "Close", .secondary, i + 5605)) {

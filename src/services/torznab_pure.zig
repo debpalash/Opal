@@ -108,11 +108,9 @@ pub fn pickLink(item_block: []const u8) ?[]const u8 {
 //   [HttpGet("/api/v1/indexer/{id:int}/newznab")]
 //   [HttpGet("{id:int}/api")]
 //
-// Note `{id:int}` — the indexer segment must be NUMERIC. "all" is a valid
-// Jackett indexer and is the fallback in resolveTorznabId, but Prowlarr will not
-// route it, which is why the manifest ships a numeric `indexer` for prowlarr.
-// Both routes are exercised over real HTTP by test_source_layer.py::"Prowlarr:
-// the shipped URL resolves on a server that answers".
+// Numeric Prowlarr indexers use these routes. The "all" selection uses the
+// aggregate search API below, while Jackett accepts "all" in its Torznab path.
+// test_source_layer.py exercises these routes over HTTP.
 //
 // The path used to be baked in as Jackett's, so the source called
 // "Torznab / Prowlarr" could only ever talk to Jackett. A `path` endpoint field
@@ -202,6 +200,59 @@ pub fn buildSearchUrl(
 pub fn seeders(item_block: []const u8) u16 {
     const s = torznabAttr(item_block, "seeders") orelse return 0;
     return std.fmt.parseInt(u16, std.mem.trim(u8, s, " \t\r\n"), 10) catch 0;
+}
+
+pub fn prowlarrSearchUrl(base: []const u8, encoded_query: []const u8, buf: []u8) ?[]const u8 {
+    const origin = trimBase(base);
+    if (origin.len == 0) return null;
+    // Prowlarr uses the virtual indexer ID -2 for all enabled torrent indexers.
+    return std.fmt.bufPrint(buf, "{s}/api/v1/search?type=search&indexerIds=-2&limit=40&query={s}", .{ origin, encoded_query }) catch null;
+}
+
+pub const ProwlarrRelease = struct {
+    protocol: ?[]const u8 = null,
+    title: ?[]const u8 = null,
+    indexer: ?[]const u8 = null,
+    magnetUrl: ?[]const u8 = null,
+    downloadUrl: ?[]const u8 = null,
+    seeders: ?i64 = null,
+    leechers: ?i64 = null,
+    size: ?i64 = null,
+
+    pub fn link(self: ProwlarrRelease) ?[]const u8 {
+        if (!std.ascii.eqlIgnoreCase(self.protocol orelse return null, "torrent")) return null;
+        for ([_]?[]const u8{ self.magnetUrl, self.downloadUrl }) |url| {
+            const value = url orelse continue;
+            if (std.mem.startsWith(u8, value, "magnet:?")) return value;
+        }
+        for ([_]?[]const u8{ self.downloadUrl, self.magnetUrl }) |url| {
+            const value = url orelse continue;
+            const uri = std.Uri.parse(value) catch continue;
+            if ((std.mem.eql(u8, uri.scheme, "http") or std.mem.eql(u8, uri.scheme, "https")) and
+                uri.host != null and uri.user == null and uri.password == null) return value;
+        }
+        return null;
+    }
+};
+
+test "Prowlarr aggregate search keeps torrents from multiple indexers" {
+    var url: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "http://localhost:9696/prowlarr/api/v1/search?type=search&indexerIds=-2&limit=40&query=Big%20Buck%20Bunny",
+        prowlarrSearchUrl("http://localhost:9696/prowlarr/", "Big%20Buck%20Bunny", &url).?,
+    );
+    const json =
+        \\[{"protocol":"torrent","title":"Big Buck Bunny","indexer":"First","indexerId":3,"magnetUrl":"magnet:?xt=urn:btih:a","seeders":12},
+        \\ {"protocol":"torrent","title":"Big Buck Bunny 4K","indexer":"Second","indexerId":7,"downloadUrl":"http://localhost:9696/7/download?link=x","size":10},
+        \\ {"protocol":"usenet","title":"Other","downloadUrl":"https://test.invalid/other.nzb"}]
+    ;
+    const parsed = try std.json.parseFromSlice([]ProwlarrRelease, std.testing.allocator, json, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("First", parsed.value[0].indexer.?);
+    try std.testing.expectEqualStrings("magnet:?xt=urn:btih:a", parsed.value[0].link().?);
+    try std.testing.expectEqualStrings("Second", parsed.value[1].indexer.?);
+    try std.testing.expectEqualStrings("http://localhost:9696/7/download?link=x", parsed.value[1].link().?);
+    try std.testing.expect(parsed.value[2].link() == null);
 }
 
 /// Size in bytes: `<size>` tag first, then a `size` torznab attr, then the
