@@ -84,7 +84,7 @@ fn takeTorrentMetadata() state.PendingPlay {
     return state.takePendingPlay();
 }
 
-const DetailResolveStatus = enum { success, fetch_failed, no_magnet };
+const DetailResolveStatus = enum { success, torrent_file, fetch_failed, no_magnet };
 const DetailResolveRequest = struct {
     url: [4096]u8 = std.mem.zeroes([4096]u8),
     url_len: usize = 0,
@@ -97,6 +97,7 @@ const DetailResolveRequest = struct {
 const DetailResolvePublication = struct {
     magnet: [4096]u8 = std.mem.zeroes([4096]u8),
     magnet_len: usize = 0,
+    torrent_file: ?[]u8 = null,
     generation: u64 = 0,
     player_address: usize = 0,
     load_serial: u64 = 0,
@@ -109,7 +110,7 @@ var detail_resolve_lock: @import("../core/sync.zig").Mutex = .{};
 var detail_resolve_ready = std.atomic.Value(bool).init(false);
 var detail_resolve_publication: DetailResolvePublication = .{};
 
-fn publishDetailResolve(request: DetailResolveRequest, status: DetailResolveStatus, magnet: []const u8) void {
+fn publishDetailResolve(request: DetailResolveRequest, status: DetailResolveStatus, payload: []const u8) void {
     if (request.generation != detail_resolve_generation.load(.acquire)) return;
     detail_resolve_lock.lock();
     defer detail_resolve_lock.unlock();
@@ -122,8 +123,15 @@ fn publishDetailResolve(request: DetailResolveRequest, status: DetailResolveStat
         .metadata = request.metadata,
         .status = status,
     };
-    publication.magnet_len = @min(magnet.len, publication.magnet.len);
-    @memcpy(publication.magnet[0..publication.magnet_len], magnet[0..publication.magnet_len]);
+    const allocator = @import("../core/alloc.zig").allocator;
+    if (status == .torrent_file) {
+        publication.torrent_file = allocator.dupe(u8, payload) catch null;
+        if (publication.torrent_file == null) publication.status = .fetch_failed;
+    }
+    const source = if (status == .torrent_file) request.url[0..request.url_len] else payload;
+    publication.magnet_len = @min(source.len, publication.magnet.len);
+    @memcpy(publication.magnet[0..publication.magnet_len], source[0..publication.magnet_len]);
+    if (detail_resolve_publication.torrent_file) |bytes| allocator.free(bytes);
     detail_resolve_publication = publication;
     detail_resolve_ready.store(true, .release);
     state.wakeUi();
@@ -157,6 +165,10 @@ fn resolveDetailWorker(request: DetailResolveRequest) void {
     }
 
     const html = html_buf[0..total];
+    if (html[0] == 'd' and html[html.len - 1] == 'e' and std.mem.indexOf(u8, html, "4:infod") != null) {
+        publishDetailResolve(request, .torrent_file, html);
+        return;
+    }
     if (std.mem.indexOf(u8, html, "magnet:?")) |start| {
         var end = start;
         while (end < html.len and html[end] != '"' and html[end] != '\'' and html[end] != ' ' and html[end] != '<') : (end += 1) {}
@@ -196,16 +208,24 @@ fn resolveDetailWorker(request: DetailResolveRequest) void {
 
 /// Apply a detail-page result only to the exact player/load that requested it.
 /// Worker threads never dereference MediaPlayer or mutate navigation state.
-pub fn drainResolvedTorrentDetail() void {
+fn drainResolvedTorrentDetail() void {
     if (!detail_resolve_ready.load(.acquire)) return;
     detail_resolve_lock.lock();
     if (!detail_resolve_ready.load(.acquire)) {
         detail_resolve_lock.unlock();
         return;
     }
+    if (detail_resolve_publication.torrent_file != null and state.torrentSession() == null and
+        detail_resolve_publication.generation == detail_resolve_generation.load(.acquire))
+    {
+        detail_resolve_lock.unlock();
+        return;
+    }
     const publication = detail_resolve_publication;
+    detail_resolve_publication.torrent_file = null;
     detail_resolve_ready.store(false, .release);
     detail_resolve_lock.unlock();
+    defer if (publication.torrent_file) |bytes| @import("../core/alloc.zig").allocator.free(bytes);
     if (publication.generation != detail_resolve_generation.load(.acquire)) return;
     if (state.app.active_player_idx >= state.app.players.items.len) return;
     const current = state.app.players.items[state.app.active_player_idx];
@@ -216,6 +236,15 @@ pub fn drainResolvedTorrentDetail() void {
         addMagnetToEngine(publication.magnet[0..publication.magnet_len]);
         return;
     }
+    if (publication.torrent_file) |bytes| {
+        const tid = addDownloadedTorrent(bytes);
+        if (tid >= 0) {
+            attachTorrentToPlayerOwned(tid, publication.magnet[0..publication.magnet_len], publication.metadata);
+        } else {
+            current.setLoadError("Couldn't open the downloaded torrent file.");
+        }
+        return;
+    }
     current.is_loading = false;
     const message = if (publication.status == .no_magnet)
         "No magnet found on detail page"
@@ -223,6 +252,18 @@ pub fn drainResolvedTorrentDetail() void {
         "Failed to fetch torrent detail page";
     @import("../core/logs.zig").pushLog("error", "search", message, true);
     state.showToast(message);
+}
+
+fn addDownloadedTorrent(bytes: []const u8) c_int {
+    const session = state.torrentSession();
+    if (session == null) return -1;
+    const temp = @import("../core/secure_temp.zig");
+    var workspace = temp.Workspace.create("torrent") catch return -1;
+    defer workspace.cleanup();
+    var path_buf: [temp.max_path_len]u8 = undefined;
+    const path = workspace.writeFile("content.torrent", bytes, path_buf[0 .. path_buf.len - 1]) catch return -1;
+    path_buf[path.len] = 0;
+    return c.mpv.torrent_add_file(session, @ptrCast(&path_buf), state.getSavePath());
 }
 
 fn deferTorrentOpen(kind: torrent_open_queue.Kind, source: []const u8) bool {
@@ -258,6 +299,7 @@ pub fn popPendingTorrentForTest() ?PendingTorrentOpen {
 }
 /// Owner-frame pump: worker requests are admitted before any player traversal.
 pub fn flushPendingTorrentOpen() void {
+    drainResolvedTorrentDetail();
     state.drainPendingPlay();
     if (state.torrentSession() == null or !pending_torrent_ready.load(.acquire)) return;
     const pending = popPendingTorrentOpen() orelse return;
@@ -2770,6 +2812,8 @@ pub fn loadTorrentToPlayer(magnet_link: []const u8) void {
 
         const current = state.app.players.items[state.app.active_player_idx];
         detail_resolve_lock.lock();
+        if (detail_resolve_publication.torrent_file) |bytes| @import("../core/alloc.zig").allocator.free(bytes);
+        detail_resolve_publication.torrent_file = null;
         detail_resolve_ready.store(false, .release);
         detail_resolve_lock.unlock();
         var request: DetailResolveRequest = .{

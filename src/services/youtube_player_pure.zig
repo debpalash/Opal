@@ -55,20 +55,38 @@ pub const Streams = struct {
 };
 
 pub fn videoId(url: []const u8) ?[]const u8 {
-    var id: []const u8 = "";
-    if (std.mem.indexOf(u8, url, "youtu.be/")) |p| {
-        const start = p + "youtu.be/".len;
-        const tail = url[start..];
-        id = tail[0 .. std.mem.indexOfAny(u8, tail, "?&#/") orelse tail.len];
-    } else if (std.mem.indexOf(u8, url, "youtube.com/")) |_| {
-        const marker = "v=";
-        const p = std.mem.indexOf(u8, url, marker) orelse return null;
-        const tail = url[p + marker.len ..];
-        id = tail[0 .. std.mem.indexOfAny(u8, tail, "?&#/") orelse tail.len];
-    } else return null;
+    const uri = std.Uri.parse(url) catch return null;
+    if (!std.ascii.eqlIgnoreCase(uri.scheme, "https") and !std.ascii.eqlIgnoreCase(uri.scheme, "http")) return null;
+    const host = (uri.host orelse return null).percent_encoded;
+    const path = uri.path.percent_encoded;
+    const tail = if (std.ascii.eqlIgnoreCase(host, "youtu.be"))
+        std.mem.cutPrefix(u8, path, "/") orelse return null
+    else if (std.ascii.eqlIgnoreCase(host, "youtube.com") or std.ascii.endsWithIgnoreCase(host, ".youtube.com"))
+        if (std.mem.eql(u8, path, "/watch")) fromWatchQuery((uri.query orelse return null).percent_encoded) orelse return null else std.mem.cutPrefix(u8, path, "/shorts/") orelse std.mem.cutPrefix(u8, path, "/live/") orelse std.mem.cutPrefix(u8, path, "/embed/") orelse return null
+    else
+        return null;
+    const id = tail[0 .. std.mem.indexOfScalar(u8, tail, '/') orelse tail.len];
     if (id.len != 11) return null;
     for (id) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '-' and ch != '_') return null;
     return id;
+}
+
+fn fromWatchQuery(query: []const u8) ?[]const u8 {
+    var params = std.mem.splitScalar(u8, query, '&');
+    while (params.next()) |param| {
+        if (std.mem.cutPrefix(u8, param, "v=")) |id| return id;
+    }
+    return null;
+}
+
+pub const login_challenge_message = "YouTube requires sign-in for this video. Open it on YouTube to continue.";
+
+pub fn isLoginChallenge(prefix: []const u8, text: []const u8, id: []const u8) bool {
+    if (!std.mem.eql(u8, prefix, "ytdl_hook")) return false;
+    const marker = "[youtube] ";
+    const start = (std.mem.indexOf(u8, text, marker) orelse return false) + marker.len;
+    const detail = std.mem.cutPrefix(u8, text[start..], id) orelse return false;
+    return std.ascii.startsWithIgnoreCase(detail, ": sign in to confirm you");
 }
 
 pub fn buildPlayerBody(id: []const u8, out: []u8) ?[]const u8 {
@@ -258,6 +276,16 @@ test "video id accepts canonical and short links" {
     try std.testing.expectEqualStrings("HF5IAJ0x2g0", videoId("https://www.youtube.com/watch?v=HF5IAJ0x2g0&t=4").?);
     try std.testing.expectEqualStrings("HF5IAJ0x2g0", videoId("https://youtu.be/HF5IAJ0x2g0?si=x").?);
     try std.testing.expect(videoId("https://youtube.com/playlist?list=x") == null);
+    try std.testing.expectEqualStrings("HF5IAJ0x2g0", videoId("https://www.youtube.com/shorts/HF5IAJ0x2g0").?);
+    try std.testing.expect(videoId("https://example.test/youtube.com/watch?v=HF5IAJ0x2g0") == null);
+}
+
+test "login challenge belongs only to the YouTube video named by the extractor" {
+    const line = "ERROR: [youtube] HF5IAJ0x2g0: Sign in to confirm you’re not a bot. This helps protect our community.";
+    try std.testing.expect(isLoginChallenge("ytdl_hook", line, "HF5IAJ0x2g0"));
+    try std.testing.expect(!isLoginChallenge("ytdl_hook", line, "jNQXAC9IVRw"));
+    try std.testing.expect(!isLoginChallenge("ffmpeg", line, "HF5IAJ0x2g0"));
+    try std.testing.expect(!isLoginChallenge("ytdl_hook", "ERROR: [youtube] HF5IAJ0x2g0: Video unavailable", "HF5IAJ0x2g0"));
 }
 
 test "player body and progressive URL are bounded and decoded" {

@@ -231,7 +231,7 @@ def test_torznab_path_template():
         problems.append("resolver.zig does not route through torznab_pure.buildSearchUrl")
     # The lookup used to be hardcoded to the "torznab" id. It is now per-id, so
     # a Prowlarr entry gets the same treatment -- see the TORZNAB_IDS test below.
-    if 'get(src_id, "path")' not in resolver:
+    if 'sc.copyValue(src_id, "path",' not in resolver:
         problems.append("resolver.zig never reads the torznab path template")
 
     # 3) The misleading "Prowlarr works" claim is gone from the comments.
@@ -713,7 +713,7 @@ def test_torznab_ids_are_read():
     checks = {
         "TORZNAB_IDS exists": bool(listed),
         "resolver loops the table": "for (TORZNAB_IDS) |id| resolveTorznabId(" in rv,
-        "per-id fn reads the id": 'sc.get(src_id, "base")' in rv,
+        "per-id fn reads the id": 'sc.copyValue(src_id, "base",' in rv,
         "no hardcoded torznab lookup": 'sc.get("torznab"' not in rv,
         # Every source shipping a path template must be queried.
         "all path-sources queried": path_sources <= listed,
@@ -790,6 +790,17 @@ def test_prowlarr_url_against_live_server():
             path, _, qs = self.path.partition("?")
             params = urllib.parse.parse_qs(qs)
             hits.append(self.path)
+            if path == "/api/v1/search":
+                if self.headers.get("X-Api-Key") != APIKEY or params.get("indexerIds") != ["-2"]:
+                    self.send_error(400, "expected an authenticated torrent indexer search")
+                    return
+                body = _json.dumps([{"indexerId": 1}, {"indexerId": 2}]).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if not any(r.match(path) for r in self.ROUTES):
                 self.send_error(404, "no route")
                 return
@@ -844,7 +855,7 @@ def test_prowlarr_url_against_live_server():
         # The manifest's own template must expand to a route this server serves.
         mf = _json.loads(_src("data/plugins-manifest.json"))
         pl = next(p for p in mf["plugins"] if p["id"] == "prowlarr")
-        tmpl = pl["endpoints"]["path"].replace("{indexer}", pl["endpoints"]["indexer"])
+        tmpl = pl["endpoints"]["path"].replace("{indexer}", "1")
         m_status, _ = get(f"http://127.0.0.1:{port}{tmpl}?apikey={APIKEY}&t=search&q=dune")
         if m_status != 200:
             return "fail", (f"manifest prowlarr path {tmpl!r} got {m_status} on a "
@@ -857,11 +868,22 @@ def test_prowlarr_url_against_live_server():
         if j_status == 200:
             return "fail", "Jackett's path also answered — the mock is not route-strict"
 
-        # And a non-numeric indexer must fail, which is why "all" cannot be the
-        # Prowlarr default.
+        # An explicit indexer still uses Torznab's numeric route.
         a_status, _ = get(f"http://127.0.0.1:{port}/all/api?apikey={APIKEY}&t=search&q=dune")
         if a_status == 200:
             return "fail", "a non-numeric indexer answered — mock ignores {id:int}"
+
+        # The default uses the separate aggregate API and selects torrent indexers.
+        if pl["endpoints"]["indexer"] != "all":
+            return "fail", "Prowlarr does not use all configured torrent indexers by default"
+        endpoint = _re.search(r'(/api/v1/search\?type=search&indexerIds=-2&limit=\d+&query=)', pure)
+        if endpoint is None:
+            return "fail", "aggregate Prowlarr endpoint not found"
+        request = urllib.request.Request(f"http://127.0.0.1:{port}{endpoint.group(1)}dune", headers={"X-Api-Key": APIKEY})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            indexers = {row["indexerId"] for row in _json.load(response)}
+        if indexers != {1, 2}:
+            return "fail", "aggregate Prowlarr search must return both torrent indexers"
     finally:
         srv.shutdown()
         srv.server_close()

@@ -1044,7 +1044,9 @@ def test_torrent_session_not_ready_is_reported():
 def test_torrent_detail_resolution_contract():
     src = _src("src/services/search.zig")
     main = _src("src/main.zig")
-    worker = _between(src, "fn resolveDetailWorker", "pub fn drainResolvedTorrentDetail")
+    headless = _src("src/headless.zig")
+    worker = _between(src, "fn resolveDetailWorker", "fn drainResolvedTorrentDetail")
+    owner_pump = _between(src, "pub fn flushPendingTorrentOpen()", "// Universal-search result")
     direct = _between(src, "pub fn loadTorrentToPlayer", "fn hexVal")
     checks = {
         # Reliable-fetch seam: supervised StreamProcess + quit signal live in
@@ -1059,8 +1061,9 @@ def test_torrent_detail_resolution_contract():
         "owned worker": "spawn(resolveDetailWorker" in direct,
         "new intent supersedes": "detail_resolve_generation.fetchAdd" in direct,
         "opaque player identity": "player_address" in src and "load_serial" in src,
-        "UI-thread publication": "pub fn drainResolvedTorrentDetail" in src
-            and "drainResolvedTorrentDetail();" in main,
+        "playback-owner publication": "drainResolvedTorrentDetail();" in owner_pump
+            and "flushPendingTorrentOpen();" in main
+            and "flushPendingTorrentOpen();" in headless,
     }
     missing = [k for k, ok in checks.items() if not ok]
     if missing:

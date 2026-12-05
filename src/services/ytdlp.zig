@@ -74,12 +74,10 @@ fn verifyWorker() void {
     ensureAvailable();
 }
 
-/// The yt-dlp executable to spawn. Prefers a system install (absolute path —
-/// the GUI process PATH usually lacks /opt/homebrew/bin, so a bare "yt-dlp"
-/// fails) because the bundled macOS standalone binary cold-starts ~20s per
-/// run; falls back to the bundled copy, then to a bare PATH lookup. Every
-/// returned slice is immutable, including the once-published bundled path.
+/// Prefer the managed executable so the update in Settings takes effect.
+/// Absolute system paths also work when the desktop process has a short PATH.
 pub fn binary() []const u8 {
+    if (getPath()) |path| return path;
     // Absolute system installs, per platform. The POSIX brew/usr prefixes can
     // never exist on Windows, where a system yt-dlp is on PATH (scoop/winget/
     // pip) — probing them there just wasted three syscalls before falling
@@ -96,6 +94,16 @@ pub fn binary() []const u8 {
     }
     system_binary_pick.store(0, .release);
     return getPath() orelse "yt-dlp";
+}
+
+pub fn jsRuntime() []const u8 {
+    if (comptime builtin.os.tag == .macos) {
+        for ([_][]const u8{ "deno:/opt/homebrew/bin/deno", "deno:/usr/local/bin/deno", "node:/opt/homebrew/bin/node", "node:/usr/local/bin/node" }) |runtime| {
+            const path = runtime[5..];
+            if (io.cwdAccess(path, .{})) return runtime else |_| {}
+        }
+    }
+    return "node"; // yt-dlp also enables Deno on PATH by default.
 }
 
 // ── Version (cached; queried on a bg thread so the UI never blocks) ──

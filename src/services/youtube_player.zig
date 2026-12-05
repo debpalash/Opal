@@ -71,7 +71,8 @@ fn resolveBrowserWorker(job: Job) void {
         return;
     };
     defer alloc.free(buffer);
-    const result = @import("../core/bounded_process.zig").run(&.{ @import("ytdlp.zig").binary(), "--ignore-config", "--config-locations", std.mem.sliceTo(&job.config, 0), "--no-warnings", "--no-playlist", "-J", watch }, buffer, .{ .timeout_ms = 30_000, .terminate_grace_ms = 150 });
+    const ytdlp = @import("ytdlp.zig");
+    const result = @import("../core/bounded_process.zig").run(&.{ ytdlp.binary(), "--ignore-config", "--config-locations", std.mem.sliceTo(&job.config, 0), "--js-runtimes", ytdlp.jsRuntime(), "--no-warnings", "--no-playlist", "-J", watch }, buffer, .{ .timeout_ms = 30_000, .terminate_grace_ms = 150 });
     var streams: pure.Streams = .{};
     if (result.ok() and pure.parseYtdlpStreams(alloc, result.output, &streams) and @import("browser_handoff_pure.zig").extractorHeaders(alloc, result.output, std.mem.sliceTo(&job.agent, 0), &streams)) {
         streams.native_session = job.browser_session;
@@ -116,14 +117,14 @@ fn resolveWorker(job: Job) void {
     // The bundled extractor follows YouTube's current client/signature rules.
     // Its signed URLs support seeks past the initial CDN window; the VR API
     // below remains a fallback when the executable is unavailable.
-    const bin = @import("ytdlp.zig").binary();
+    const ytdlp = @import("ytdlp.zig");
     var extractor_url_buf: [96]u8 = undefined;
     if (std.fmt.bufPrint(&extractor_url_buf, "https://www.youtube.com/watch?v={s}", .{job.id})) |watch_url| {
         const output = alloc.alloc(u8, 1024 * 1024) catch null;
         if (output) |buf| {
             defer alloc.free(buf);
             const result = @import("../core/bounded_process.zig").run(
-                &.{ bin, "--ignore-config", "--no-warnings", "--no-playlist", "-J", watch_url },
+                &.{ ytdlp.binary(), "--ignore-config", "--js-runtimes", ytdlp.jsRuntime(), "--no-warnings", "--no-playlist", "-J", watch_url },
                 buf,
                 .{ .timeout_ms = 30_000, .terminate_grace_ms = 150 },
             );
