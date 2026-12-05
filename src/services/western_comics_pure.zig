@@ -128,7 +128,7 @@ pub fn searchUrl(out: []u8, provider: Provider, base: []const u8, api: []const u
     const b = std.mem.trimEnd(u8, base, "/");
     return switch (provider) {
         .imagecomics => std.fmt.bufPrint(out, "{s}/comics/read-first-issues", .{b}) catch null,
-        .globalcomix => std.fmt.bufPrint(out, "{s}/v1/search/query?q={s}&context=series&p={d}&perpage=20&enrich=1", .{ std.mem.trimEnd(u8, api, "/"), result.bytes, page }) catch null,
+        .globalcomix => std.fmt.bufPrint(out, "{s}/v1/search/query?q={s}&context=series&p={d}&perpage=20&enrich=1&license_type_id=2", .{ std.mem.trimEnd(u8, api, "/"), result.bytes, page }) catch null,
         .ysk => if (page != 1 or q.len < 3) null else std.fmt.bufPrint(out, "{s}/search-comics-home?name={s}", .{ std.mem.trimEnd(u8, api, "/"), result.bytes }) catch null,
         .latestcomics => if (page == 1) std.fmt.bufPrint(out, "{s}/en/?s={s}&lang=en", .{ b, result.bytes }) catch null else std.fmt.bufPrint(out, "{s}/en/page/{d}/?s={s}&lang=en", .{ b, page, result.bytes }) catch null,
         .xoxo => if (q.len == 0) std.fmt.bufPrint(out, "{s}/comic-list?page={d}", .{ b, page }) catch null else std.fmt.bufPrint(out, "{s}/search-comic?keyword={s}&page={d}", .{ b, result.bytes, page }) catch null,
@@ -275,6 +275,7 @@ pub fn htmlIssues(body: []const u8, provider: Provider, base: []const u8, work: 
 }
 pub const LatestCursor = struct { nonce: []const u8, category: []const u8 };
 pub fn latestCursor(body: []const u8) ?LatestCursor {
+    if (std.mem.indexOf(u8, body, "id=\"load-more-series\"") == null) return null;
     const start = std.mem.indexOf(u8, body, "mangaverse_ajax") orelse return null;
     const nonce_start = (std.mem.indexOfPos(u8, body, start, "\"nonce\":\"") orelse return null) + "\"nonce\":\"".len;
     const nonce_end = std.mem.indexOfScalarPos(u8, body, nonce_start, '"') orelse return null;
@@ -377,7 +378,9 @@ test "LatestComics catalog excludes navigation and uses CSS covers" {
     try std.testing.expectEqual(@as(usize, 1), count);
     try std.testing.expectEqualStrings("Story & Good", rows[0].title.get());
     try std.testing.expectEqualStrings("https://cdn.test/cover.jpg", rows[0].cover.get());
-    const cursor = latestCursor("<div data-category=\"4\"></div><script>var mangaverse_ajax={\"nonce\":\"abc123\"};</script>").?;
+    const script = "<script>var mangaverse_ajax={\"nonce\":\"abc123\"};</script>";
+    try std.testing.expect(latestCursor("<div data-category=\"4\"></div>" ++ script) == null);
+    const cursor = latestCursor("<button id=\"load-more-series\" data-category=\"4\"></button>" ++ script).?;
     var buf: [512]u8 = undefined;
     try std.testing.expect(std.mem.indexOf(u8, latestForm(&buf, cursor, 2).?, "page=2") != null);
 }

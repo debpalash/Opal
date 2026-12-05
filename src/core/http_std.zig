@@ -92,7 +92,16 @@ fn perform(job: *Job) void {
             .basic_auth = opts.secret_basic_auth,
         }, cross) catch return setFail(job, .invalid_input);
 
-        var req = client.request(method, uri, .{ .redirect_behavior = .unhandled, .extra_headers = hdrs }) catch |e| return failOf(job, e);
+        // buildHeaders supplies the caller's User-Agent when present. Omit
+        // std.http's default in that case so servers see exactly one value.
+        const has_user_agent = for (hdrs) |header| {
+            if (std.ascii.eqlIgnoreCase(header.name, "user-agent")) break true;
+        } else false;
+        var req = client.request(method, uri, .{
+            .redirect_behavior = .unhandled,
+            .headers = .{ .user_agent = if (has_user_agent) .omit else .default },
+            .extra_headers = hdrs,
+        }) catch |e| return failOf(job, e);
         defer {
             // Never drain an unread/oversized body just to pool the socket.
             if (req.connection) |c| if (req.reader.state != .ready) {

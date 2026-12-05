@@ -338,7 +338,7 @@ def test_comics_mangadex_source():
         # appended after it — assert membership, not the exact closing brace).
         "source enum variant": (bool(_re.search(r"const\s+Source\s*=\s*enum(?:\s*\([^)]*\))?\s*\{", svc))
                                 and "all, readallcomics, mangadex" in svc),
-        "source chip": '.{ .id = @backingInt(Source.mangadex), .label = "MangaDex"' in svc,
+        "source chip": 'sourceFilter(.mangadex, "MangaDex", glyphs.' in svc,
         # ── Keyless: the endpoint is a constant, NOT a source_config lookup ──
         "keyless api const": 'pub const MD_API = "https://api.mangadex.org"' in pure,
         "no source_config gate": 'source_config.zig").get("mangadex"' not in svc,
@@ -380,8 +380,9 @@ def test_comics_mangadex_source():
         # ── Reader seam: mangadex: route dispatched before the HTML scraper ──
         "route scheme": 'pub const MD_SCHEME = "mangadex:"' in pure,
         "reader dispatch": "if (pure.mangaIdFromRoute(url)) |manga_id|" in svc,
-        "reader stages paged chapters": "fn loadMangadexPages(manga_id: []const u8, chapter_offset: u32) bool" in svc
+        "reader stages paged chapters": "fn loadMangadexPages(" in svc
             and "MANGADEX_CHAPTER_WINDOW" in svc and "pure.buildChapterRoute(" in svc,
+        "reader stages Data Saver alternatives": "pure.buildDataSaverPageUrl(" in svc,
         # Reuses the shared page-download pipeline rather than a second downloader.
         "reuses downloadPages": "downloadPages(gen);" in svc,
         # ── Security: ids are interpolated into a request path → must be validated ──

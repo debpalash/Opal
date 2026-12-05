@@ -110,14 +110,15 @@ pub fn loadIssue(value: []const u8, cancel: ?bounded.CancelEpoch, preferred_issu
                 while (page <= 1000) : (page += 1) {
                     var form_buf: [512]u8 = undefined;
                     const form = pure.latestForm(&form_buf, .{ .nonce = nonce.get(), .category = category.get() }, page) orelse return error.InvalidRoute;
-                    const next = get(provider, &endpoints, url, buf, cancel, form) orelse return error.Unavailable;
-                    const doc = std.json.parseFromSlice(std.json.Value, alloc, next, .{}) catch return error.Unavailable;
+                    // The initial series page already contains readable issues.
+                    // Preserve those if an optional continuation fails.
+                    const next = get(provider, &endpoints, url, buf, cancel, form) orelse break;
+                    const doc = std.json.parseFromSlice(std.json.Value, alloc, next, .{}) catch break;
                     defer doc.deinit();
-                    const batch = pure.latestBatch(doc.value) orelse return error.Unavailable;
+                    const batch = pure.latestBatch(doc.value) orelse break;
                     const before = book.count;
                     if (!pure.htmlIssues(batch.body, provider, endpoints.base.get(), identity.work, &book.chapters, &book.count)) return error.TooLarge;
-                    if (!batch.more) break;
-                    if (book.count == before or page == 1000) return error.Unavailable;
+                    if (!batch.more or book.count == before) break;
                 }
             }
         }
