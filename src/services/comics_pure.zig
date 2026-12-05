@@ -315,7 +315,7 @@ pub const UA_BROWSER = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTM
 /// serve an honest client UA. Poorly Drawn Lines resets the connection (HTTP/2
 /// PROTOCOL_ERROR) for the Chrome UA on its `/wp-content/uploads/` images while
 /// answering 200 to the app UA — every page and cover failed to download.
-const HONEST_UA_HOSTS = [_][]const u8{ "mangadex.", "poorlydrawnlines." };
+const HONEST_UA_HOSTS = [_][]const u8{ "mangadex.", "poorlydrawnlines.", "comicbookplus." };
 
 /// The User-Agent to send for `url`. Hosts in `HONEST_UA_HOSTS` get the
 /// identifying UA; every other host keeps the browser UA the scrapers rely on.
@@ -435,12 +435,20 @@ pub fn buildCoverUrl(out: []u8, manga_id: []const u8, file_name: []const u8) ?[]
 
 /// One page image: `{baseUrl}/data/{hash}/{filename}`.
 pub fn buildPageUrl(out: []u8, base_url: []const u8, hash: []const u8, file_name: []const u8) ?[]const u8 {
+    return buildAtHomePageUrl(out, base_url, hash, file_name, "data");
+}
+
+pub fn buildDataSaverPageUrl(out: []u8, base_url: []const u8, hash: []const u8, file_name: []const u8) ?[]const u8 {
+    return buildAtHomePageUrl(out, base_url, hash, file_name, "data-saver");
+}
+
+fn buildAtHomePageUrl(out: []u8, base_url: []const u8, hash: []const u8, file_name: []const u8, comptime directory: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, base_url, "https://")) return null;
     if (hash.len == 0 or hash.len > 64) return null;
     if (file_name.len == 0 or file_name.len > 160) return null;
     for (hash) |c| if (!std.ascii.isAlphanumeric(c)) return null;
     if (std.mem.indexOfScalar(u8, file_name, '/') != null) return null;
-    return std.fmt.bufPrint(out, "{s}/data/{s}/{s}", .{ base_url, hash, file_name }) catch null;
+    return std.fmt.bufPrint(out, "{s}/" ++ directory ++ "/{s}/{s}", .{ base_url, hash, file_name }) catch null;
 }
 
 /// One parsed row of a `/manga` search response.
@@ -552,6 +560,7 @@ pub const AtHome = struct {
     hash: []const u8,
     /// The `chapter.data[]` array payload — walk it with `StrIter`.
     files: []const u8,
+    data_saver_files: []const u8,
 };
 
 /// Parse `/at-home/server/{id}`. `base_buf` receives the unescaped baseUrl.
@@ -570,7 +579,7 @@ pub fn parseAtHome(json: []const u8, base_buf: []u8) ?AtHome {
     const chapter = findJsonNode(json, "\"chapter\"") orelse return null;
     const hash = findJsonStr(chapter, "\"hash\":\"") orelse return null;
     const files = findJsonNode(chapter, "\"data\"") orelse return null;
-    return .{ .base_url = base, .hash = hash, .files = files };
+    return .{ .base_url = base, .hash = hash, .files = files, .data_saver_files = findJsonNode(chapter, "\"dataSaver\"") orelse "" };
 }
 
 // ══════════════════════════════════════════════════════════
@@ -829,6 +838,13 @@ test "parseAtHome: full live-shaped response" {
         "https://cmdxd98sb0x3yprd.mangadex.network/data/5e952006b8c67e24fb385d3023162577/1-a.png",
         url,
     );
+    var alternatives = StrIter{ .buf = ah.data_saver_files };
+    const alternative = buildDataSaverPageUrl(&page_buf, ah.base_url, ah.hash, alternatives.next().?).?;
+    try std.testing.expectEqualStrings(
+        "https://cmdxd98sb0x3yprd.mangadex.network/data-saver/5e952006b8c67e24fb385d3023162577/1-x.jpg",
+        alternative,
+    );
+    try std.testing.expect(alternatives.next() == null);
     var count: usize = 1;
     while (it.next()) |_| count += 1;
     try std.testing.expectEqual(@as(usize, 3), count);

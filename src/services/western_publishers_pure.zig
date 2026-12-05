@@ -101,8 +101,7 @@ pub fn globalItems(root: std.json.Value, base: []const u8, out: []model.Item) us
     var count: usize = 0;
     for (rows.array.items) |row| {
         if (count == out.len) break;
-        const total = number(member(row, "total_published_releases"));
-        if (!yes(member(row, "is_free")) and (total == 0 or number(member(row, "count_gold")) >= total)) continue;
+        if (!yes(member(row, "is_free")) or number(member(row, "total_published_releases")) <= 0) continue;
         var address: [512]u8 = undefined;
         const work = html.sourceUrl(&address, base, string(member(row, "url"))) orelse continue;
         var item: model.Item = .{};
@@ -126,7 +125,7 @@ pub fn globalIssues(root: std.json.Value, base: []const u8, work: []const u8, ou
     for (rows.array.items) |row| {
         if (!yes(member(row, "is_free")) or !yes(member(row, "is_public_now")) or number(member(row, "premium_only")) != 0) continue;
         const total = number(member(row, "page_count"));
-        if (total <= 0 or number(member(row, "free_page_count")) != total) continue;
+        if (total <= 0) continue;
         var address: [512]u8 = undefined;
         // The series HTML advertises this canonical reader route; read_url
         // in the API uses a separate /read/{uuid}/1 alias without the series.
@@ -147,7 +146,9 @@ pub fn globalPages(root: std.json.Value, out: []model.Page) ?usize {
     const release = member(payload(root), "results");
     const rows = member(release, "page_objects");
     const total = number(member(release, "page_count"));
-    if (!yes(member(release, "is_free")) or number(member(release, "premium_only")) != 0 or total <= 0 or number(member(release, "free_page_count")) != total) return null;
+    if (!yes(member(release, "is_free")) or number(member(release, "premium_only")) != 0 or total <= 0) return null;
+    // The preview count can be smaller on a free release. The reader's
+    // complete manifest and per-page access flags decide what is readable.
     if (rows != .array or rows.array.items.len > out.len or rows.array.items.len != total) return null;
     // Page order is authoritative; never infer image URLs or expand paid ranges.
     for (rows.array.items) |row| {
@@ -187,7 +188,7 @@ test "GlobalComix public client identifiers reject injected headers" {
     try std.testing.expectEqualStrings("{}", globalState("<script>window.__INITIAL_STATE__ = {}; </script>").?);
 }
 test "GlobalComix rejects paid and incomplete issues instead of showing a free preview as a whole book" {
-    const body = "{\"payload\":{\"results\":{\"is_free\":true,\"page_count\":2,\"free_page_count\":2,\"page_objects\":[{\"order\":2,\"desktop_image_url\":\"https://cdn.test/2.jpg\"},{\"order\":1,\"desktop_image_url\":\"https://cdn.test/1.jpg\"}]}}}";
+    const body = "{\"payload\":{\"results\":{\"is_free\":true,\"page_count\":2,\"free_page_count\":1,\"page_objects\":[{\"order\":2,\"desktop_image_url\":\"https://cdn.test/2.jpg\"},{\"order\":1,\"desktop_image_url\":\"https://cdn.test/1.jpg\"}]}}}";
     const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, body, .{});
     defer parsed.deinit();
     var pages: [2]model.Page = @splat(.{});
@@ -197,14 +198,20 @@ test "GlobalComix rejects paid and incomplete issues instead of showing a free p
     const paid = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"payload\":{\"results\":{\"is_free\":false,\"page_count\":2,\"free_page_count\":1,\"page_objects\":[]}}}", .{});
     defer paid.deinit();
     try std.testing.expect(globalPages(paid.value, &pages) == null);
+    const partial = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"payload\":{\"results\":{\"is_free\":true,\"page_count\":2,\"free_page_count\":1,\"page_objects\":[{\"order\":1,\"desktop_image_url\":\"https://cdn.test/1.jpg\"}]}}}", .{});
+    defer partial.deinit();
+    try std.testing.expect(globalPages(partial.value, &pages) == null);
 }
 
-test "GlobalComix search omits paid-only series and directories omit paid or partial releases" {
-    const search = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"payload\":{\"results\":{\"series\":{\"items\":[{\"name\":\"Free series\",\"url\":\"/c/story\",\"total_published_releases\":3,\"count_gold\":2},{\"name\":\"Paid only\",\"url\":\"/c/paid\",\"total_published_releases\":3,\"count_gold\":3}]}}}}", .{});
+test "GlobalComix catalog and issue directory require free releases" {
+    var search_url: [512]u8 = undefined;
+    const url = model.searchUrl(&search_url, .globalcomix, "https://g.test", "https://api.g.test", "", 1).?;
+    try std.testing.expect(std.mem.endsWith(u8, url, "&license_type_id=2"));
+    const search = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"payload\":{\"results\":{\"series\":{\"items\":[{\"name\":\"Free series\",\"url\":\"/c/story\",\"is_free\":true,\"total_published_releases\":3,\"count_gold\":0},{\"name\":\"Paid with previews\",\"url\":\"/c/paid\",\"is_free\":false,\"total_published_releases\":3,\"count_gold\":0}]}}}}", .{});
     defer search.deinit();
     var items: [3]model.Item = @splat(.{});
     try std.testing.expectEqual(@as(usize, 1), globalItems(search.value, "https://g.test", &items));
-    const directory = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"queries\":[{\"queryKey\":[\"get-comic-releases\",\"1\"],\"state\":{\"data\":{\"data\":{\"payload\":{\"pagination\":{\"total_pages\":1},\"results\":[{\"is_free\":true,\"is_public_now\":true,\"page_count\":2,\"free_page_count\":2,\"key\":\"f63f8ee9-03dc-4eae-afdd-c30adebbd194\",\"title\":\"Issue 1\",\"order\":1},{\"is_free\":false,\"is_public_now\":true,\"page_count\":20,\"free_page_count\":2},{\"is_free\":true,\"is_public_now\":true,\"page_count\":20,\"free_page_count\":2}]}}}}}]}", .{});
+    const directory = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"queries\":[{\"queryKey\":[\"get-comic-releases\",\"1\"],\"state\":{\"data\":{\"data\":{\"payload\":{\"pagination\":{\"total_pages\":1},\"results\":[{\"is_free\":true,\"is_public_now\":true,\"page_count\":2,\"free_page_count\":1,\"key\":\"f63f8ee9-03dc-4eae-afdd-c30adebbd194\",\"title\":\"Issue 1\",\"order\":1},{\"is_free\":false,\"is_public_now\":true,\"page_count\":20,\"free_page_count\":2}]}}}}}]}", .{});
     defer directory.deinit();
     var issues: [3]model.Issue = @splat(.{});
     try std.testing.expectEqual(@as(usize, 1), globalIssues(directory.value, "https://g.test", "https://g.test/c/story", &issues).?);

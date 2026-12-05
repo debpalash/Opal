@@ -159,7 +159,29 @@ pub fn weebImages(out: []u8, base: []const u8, chapter: []const u8) ?[]const u8 
     return std.fmt.bufPrint(out, "{s}/images?is_prev=False&current_page=1&reading_style=long_strip", .{url}) catch null;
 }
 
-pub const ComicViewer = struct { directory: []const u8, pages: usize };
+pub const ComicViewer = struct { directory: []const u8, pages: usize, image_origin: ?[]const u8 = null };
+
+fn comicBookImageOrigin(body: []const u8, directory: []const u8) ?[]const u8 {
+    const scheme = "https://";
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, body, pos, "<img ")) |at| {
+        const end = std.mem.indexOfScalarPos(u8, body, at, '>') orelse return null;
+        pos = end + 1;
+        const tag = body[at..pos];
+        if (!std.mem.eql(u8, html.attr(tag, "id") orelse "", "maincomic")) continue;
+        const src = html.attr(tag, "src") orelse return null;
+        if (!std.mem.startsWith(u8, src, scheme)) return null;
+        const slash = std.mem.indexOfScalarPos(u8, src, scheme.len, '/') orelse return null;
+        const host = src[scheme.len..slash];
+        if (!std.ascii.endsWithIgnoreCase(host, ".comicbookplus.com")) return null;
+        for (host) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '.' and ch != '-') return null;
+        const path = src[slash + 1 ..];
+        if (!std.mem.startsWith(u8, path, directory) or path.len <= directory.len or path[directory.len] != '/') return null;
+        return src[0..slash];
+    }
+    return null;
+}
+
 pub fn comicBookViewer(body: []const u8) ?ComicViewer {
     const at = (std.mem.indexOf(u8, body, "comicnumpages=") orelse return null) + "comicnumpages=".len;
     const end = std.mem.indexOfScalarPos(u8, body, at, ';') orelse return null;
@@ -169,7 +191,7 @@ pub fn comicBookViewer(body: []const u8) ?ComicViewer {
     const dir = body[loc..le];
     if (pages == 0 or pages > 10000 or !std.mem.startsWith(u8, dir, "viewer/") or std.mem.indexOf(u8, dir, "..") != null) return null;
     for (dir) |c| if (!std.ascii.isAlphanumeric(c) and c != '/') return null;
-    return .{ .directory = dir, .pages = pages };
+    return .{ .directory = dir, .pages = pages, .image_origin = comicBookImageOrigin(body, dir) };
 }
 
 test "installed novel search encodes queries and paginates" {
@@ -205,6 +227,17 @@ test "ComicBookPlus viewer preserves page count and rejects unsafe paths" {
     try std.testing.expectEqual(@as(usize, 159), v.pages);
     try std.testing.expectEqualStrings("viewer/18/abcdef", v.directory);
     try std.testing.expect(comicBookViewer("comicnumpages=2;comicloc=\"viewer/../secret\";") == null);
+}
+
+test "ComicBookPlus viewer uses the issue's advertised image server" {
+    const meta = "comicnumpages=16;comicloc=\"viewer/17/abc\";";
+    const image = "<img src=\"https://box01.comicbookplus.com/viewer/17/abc/0.jpg\" id=\"maincomic\">";
+    const viewer = comicBookViewer(meta ++ image).?;
+    try std.testing.expectEqualStrings("https://box01.comicbookplus.com", viewer.image_origin.?);
+    const offsite = "<img src=\"https://comicbookplus.com.evil.test/viewer/17/abc/0.jpg\" id=\"maincomic\">";
+    const mismatch = "<img src=\"https://box01.comicbookplus.com/viewer/17/abc2/0.jpg\" id=\"maincomic\">";
+    try std.testing.expect(comicBookViewer(meta ++ offsite).?.image_origin == null);
+    try std.testing.expect(comicBookViewer(meta ++ mismatch).?.image_origin == null);
 }
 
 test "ComicBookPlus follows the publisher's actual next-page route" {

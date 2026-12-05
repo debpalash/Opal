@@ -157,7 +157,7 @@ def test_verified_webcomic_sources():
     assert '@import("browse_fanout.zig").run(Source, jobs[0..count]' in reader
     assert 'search_gen.load(.acquire) != gen' in reader and 'comicAppendStart(gen, start_hint)' in reader
     assert 'SMBC recent' in reader and 'up to 6' in reader
-    assert 'pure.acceptsPageBody(tmp_buf[0..total])' in reader
+    assert 'pure.acceptsPageBody(body)' in reader
     assert 'isPublicWebcomicRoute(url)' in browser
     remote = _remote_api()
     web = (PROJECT_DIR / 'web/js/media.js').read_text()

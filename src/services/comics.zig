@@ -758,7 +758,8 @@ fn fetchComicThread(gen: u32) void {
     // would otherwise curl a non-URL and find no images. Once page_urls are
     // staged the shared downloadPages() pipeline takes over unchanged.
     if (pure.mangaIdFromRoute(url)) |manga_id| {
-        const ok = loadMangadexPages(manga_id, pure.chapterOffsetFromRoute(url) orelse 0);
+        const ok = loadMangadexPages(manga_id, pure.chapterOffsetFromRoute(url) orelse 0, gen);
+        if (state.app.comic.dl_gen.load(.acquire) != gen) return;
         state.app.comic.is_loading.store(false, .release);
         if (!ok) {
             logs.pushLog("error", "comics", "MangaDex chapter failed to load", true);
@@ -952,7 +953,12 @@ pub fn mangaDexChapterRow(i: usize) ?MangaDexChapterRow {
     return if (i < md_chapter_count) md_chapters[i] else null;
 }
 
-fn loadMangadexPages(manga_id: []const u8, chapter_offset: u32) bool {
+// The alternative URLs belong to the chapter generation that staged them.
+var manga_dex_saver_urls: [128][512]u8 = undefined;
+var manga_dex_saver_lens: [128]usize = @splat(0);
+var manga_dex_saver_gen: std.atomic.Value(u32) = .init(0);
+
+fn loadMangadexPages(manga_id: []const u8, chapter_offset: u32, gen: u32) bool {
     // Fetch a bounded chapter window, enabling direct chapter selection without
     // loading thousands of metadata records or assuming integer chapter labels.
     const window_offset = (chapter_offset / MANGADEX_CHAPTER_WINDOW) * MANGADEX_CHAPTER_WINDOW;
@@ -1021,21 +1027,29 @@ fn loadMangadexPages(manga_id: []const u8, chapter_offset: u32) bool {
 
     var base_buf: [256]u8 = undefined;
     const at_home = pure.parseAtHome(ah_buf[0..ah_n], &base_buf) orelse return false;
+    if (state.app.comic.dl_gen.load(.acquire) != gen) return false;
 
     // ── 3. Stage one page URL per image ──
     const max_pages = state.app.comic.page_urls.len; // 128
     var count: usize = 0;
     var it = pure.StrIter{ .buf = at_home.files };
+    var saver = pure.StrIter{ .buf = at_home.data_saver_files };
     while (it.next()) |file| {
         if (count >= max_pages) break;
+        const saver_file = saver.next();
         var page_buf: [512]u8 = undefined;
         const page_url = pure.buildPageUrl(&page_buf, at_home.base_url, at_home.hash, file) orelse continue;
         if (page_url.len >= state.app.comic.page_urls[count].len) continue;
         @memcpy(state.app.comic.page_urls[count][0..page_url.len], page_url);
         state.app.comic.page_url_lens[count] = page_url.len;
+        manga_dex_saver_lens[count] = if (saver_file) |name|
+            if (pure.buildDataSaverPageUrl(&manga_dex_saver_urls[count], at_home.base_url, at_home.hash, name)) |url| url.len else 0
+        else
+            0;
         count += 1;
     }
     if (count == 0) return false;
+    manga_dex_saver_gen.store(gen, .release);
     state.app.comic.page_count = count;
     state.app.comic.prev_url_len = 0;
     state.app.comic.next_url_len = 0;
@@ -1876,22 +1890,30 @@ fn downloadSinglePage(i: usize, gen: u32) void {
     const tmp_buf = alloc.alloc(u8, max_img) catch return;
     defer alloc.free(tmp_buf);
     @import("../core/rate_limit.zig").acquireUrl(url, 2.0);
-    const body = @import("reliable_fetch.zig").fetch(url, tmp_buf, .{
+    const fetch = @import("reliable_fetch.zig");
+    const opts: fetch.Opts = .{
         .user_agent = ua,
         .referer = if (referer.len > 0) referer else null,
         .headers = if (referer.len > 0) &accept_hdr else &.{},
         .secret_headers = secret[0..secret_n],
         .timeout_secs = 15,
         .cancel_epoch = .{ .epoch32 = .{ .value = &state.app.comic.dl_gen, .expected = gen } },
-    }) orelse return;
-    const total = body.len;
+    };
+    var body = fetch.fetch(url, tmp_buf, opts) orelse tmp_buf[0..0];
+    if (!pure.acceptsPageBody(body) and state.app.comic.dl_gen.load(.acquire) == gen and
+        manga_dex_saver_gen.load(.acquire) == gen and manga_dex_saver_lens[i] > 0)
+    {
+        const saver_url = manga_dex_saver_urls[i][0..manga_dex_saver_lens[i]];
+        @import("../core/rate_limit.zig").acquireUrl(saver_url, 2.0);
+        body = fetch.fetch(saver_url, tmp_buf, opts) orelse return;
+    }
 
     // Quitting → freeComicPages may already have run; don't publish a buffer
     // nothing will free.
     if (workers.isQuitting()) return;
 
-    if (pure.acceptsPageBody(tmp_buf[0..total])) {
-        const pixels = alloc.dupe(u8, tmp_buf[0..total]) catch return;
+    if (pure.acceptsPageBody(body)) {
+        const pixels = alloc.dupe(u8, body) catch return;
         // Re-check the generation IMMEDIATELY before publishing. If the comic was
         // switched, this buffer belongs to no one — free it and bail rather than
         // write into a page_pixels slot the new comic owns. We still hold
@@ -2199,6 +2221,25 @@ pub fn copySearchSnapshot(out: []OwnedSearchRow) usize {
 const Source = enum(u8) { all, readallcomics, mangadex, heancms, mangathemesia, madara, suwayomi, weebcentral, comicbookplus, comicfury, xkcd, smbc, poorlydrawnlines, latestcomics, ysk, xoxo, imagecomics, globalcomix };
 var active_source = std.atomic.Value(Source).init(.all);
 
+fn sourceAvailable(source: Source) bool {
+    const source_config = @import("../core/source_config.zig");
+    return switch (source) {
+        .all, .mangadex => true,
+        .suwayomi => suwayomiBase() != null and suwayomiSourceId() != null,
+        else => source_config.has(@tagName(source)),
+    };
+}
+
+fn sourceFilter(source: Source, label: []const u8, glyph: []const u8) browse_filters.Item {
+    return .{
+        .id = @backingInt(source),
+        .label = label,
+        .icon = glyph,
+        .presentation = .icon_label,
+        .visible = sourceAvailable(source),
+    };
+}
+
 /// The Suwayomi server base URL + the installed-source id to search, or null
 /// when either is unconfigured (→ the engine stays inert). Both read fresh from
 /// source_config, whose static table can be reloaded, so callers must copy the
@@ -2336,7 +2377,7 @@ pub fn selectedSourceName() []const u8 {
 pub fn searchComicsFrom(query: []const u8, source: []const u8) bool {
     if (query.len >= pending_query.len) return false;
     const src = std.meta.stringToEnum(Source, source) orelse return false;
-    if (src != .all and !@import("../core/source_config.zig").has(source)) return false;
+    if (!sourceAvailable(src)) return false;
     queueComicSearch(query, src);
     return true;
 }
@@ -2378,10 +2419,7 @@ fn drainPendingSearch() void {
 /// Build the readallcomics search URL for `query` at WordPress page `paged`
 /// (1-based). `paged=1` omits the param (the bare URL is page 1). This is the
 /// single source-specific URL seam — adding a source means adding one builder.
-fn buildSearchUrl(out: []u8, query: []const u8, paged: u32) ?[:0]const u8 {
-    // Endpoint migrated to opal-plugins — null until the user installs "readallcomics".
-    var base_buf: [512]u8 = undefined;
-    const base = @import("../core/source_config.zig").copyValue("readallcomics", "base", &base_buf) orelse return null;
+fn buildSearchUrl(out: []u8, base: []const u8, query: []const u8, paged: u32) ?[:0]const u8 {
     var encoded_query: [512]u8 = undefined;
     const enc_len = percentEncode(query, &encoded_query);
     const eq = encoded_query[0..enc_len];
@@ -2656,10 +2694,15 @@ fn loadExpandedComic(id: []const u8, raw_detail: []const u8) bool {
     if (std.mem.eql(u8, id, "comicbookplus")) {
         const n = fetchExpandedReadingHtml(id, detail, body);
         const viewer = expanded.comicBookViewer(body[0..n]) orelse return false;
+        const image_origin = viewer.image_origin orelse std.mem.trimEnd(u8, base, "/");
         for (0..@min(viewer.pages, state.app.comic.page_urls.len)) |i| {
-            const image = std.fmt.bufPrint(&state.app.comic.page_urls[i], "{s}/{s}/{d}.jpg", .{ std.mem.trimEnd(u8, base, "/"), viewer.directory, i }) catch return false;
+            const image = std.fmt.bufPrint(&state.app.comic.page_urls[i], "{s}/{s}/{d}.jpg", .{ image_origin, viewer.directory, i }) catch return false;
             state.app.comic.page_url_lens[i] = image.len;
             count += 1;
+        }
+        if (detail.len <= state.app.comic.referer.len) {
+            @memcpy(state.app.comic.referer[0..detail.len], detail);
+            state.app.comic.referer_len = detail.len;
         }
         if (viewer.pages > count) {
             logs.pushLog("warn", "comics", "Comic exceeds the reader's 128-page limit", false);
@@ -2698,8 +2741,11 @@ fn loadExpandedComic(id: []const u8, raw_detail: []const u8) bool {
 }
 
 fn fetchReadAllComicsPage(query: []const u8, paged: u32, gen: u32, start: usize) usize {
+    var base_buf: [512]u8 = undefined;
+    const configured = @import("../core/source_config.zig").copyValue("readallcomics", "base", &base_buf) orelse return 0;
+    const base = std.mem.trimEnd(u8, configured, "/");
     var url_buf: [640]u8 = undefined;
-    const url = buildSearchUrl(&url_buf, query, paged) orelse return 0; // inert (not installed)
+    const url = buildSearchUrl(&url_buf, base, query, paged) orelse return 0;
 
     const html_buf = alloc.alloc(u8, 512 * 1024) catch return 0;
     defer alloc.free(html_buf);
@@ -2708,7 +2754,7 @@ fn fetchReadAllComicsPage(query: []const u8, paged: u32, gen: u32, start: usize)
 
     // A newer search superseded us while curl was running — drop these results.
     if (search_gen.load(.acquire) != gen) return 0;
-    return parseSearchResults(html_buf[0..n], gen, start);
+    return parseSearchResults(html_buf[0..n], base, gen, start);
 }
 
 /// Fetch + merge ONE MangaDex page (`offset` rows in), writing from slot `start`.
@@ -3078,7 +3124,7 @@ fn attrValue(html: []const u8, name: []const u8, limit: usize) ?[]const u8 {
 /// Parse a search page, writing results into sr_* starting at slot `start`.
 /// Returns the number of NEW rows appended. With start==0 it (re)populates the
 /// listing; with start==sr_count it appends a paginated page (deduped by URL).
-fn parseSearchResults(html: []const u8, gen: u32, start_hint: usize) usize {
+fn parseSearchResults(html: []const u8, base: []const u8, gen: u32, start_hint: usize) usize {
     search_rows_mutex.lock();
     defer search_rows_mutex.unlock();
     if (search_gen.load(.acquire) != gen) return 0;
@@ -3115,6 +3161,7 @@ fn parseSearchResults(html: []const u8, gen: u32, start_hint: usize) usize {
         if (attrValue(block, "title=", 600)) |t| title_raw = t;
 
         // ── Loadable URL: the latest-chapter anchor's href. ──
+        var link_buf: [255]u8 = undefined;
         var link: []const u8 = "";
         if (findSubstring(block, "class=\"latest-chapter\"")) |lc| {
             // href appears just before the class on the same anchor — scan back
@@ -3122,20 +3169,18 @@ fn parseSearchResults(html: []const u8, gen: u32, start_hint: usize) usize {
             const lc_abs = lc;
             const a2 = std.mem.lastIndexOf(u8, block[0..lc_abs], "<a ") orelse lc_abs;
             if (attrValue(block[a2..], "href=", 256)) |h| {
-                if (std.mem.startsWith(u8, h, "https://readallcomics.com/") and
-                    std.mem.indexOf(u8, h, "/category/") == null)
-                    link = h;
+                if (std.mem.indexOf(u8, h, "/category/") == null) {
+                    link = @import("content_html_pure.zig").sourceUrl(&link_buf, base, h) orelse "";
+                }
             }
         }
         // Fallback: if no clean issue link, use the category page (still loads —
         // loadComic will parse its first issue's images, and at worst the user
         // sees the series landing). Better than dropping the result entirely.
         if (link.len == 0) {
-            if (attrValue(block, "href=", 256)) |h| {
-                if (std.mem.startsWith(u8, h, "https://readallcomics.com/")) link = h;
-            }
+            const href = attrValue(block, "href=", 256) orelse continue;
+            link = @import("content_html_pure.zig").sourceUrl(&link_buf, base, href) orelse continue;
         }
-        if (link.len == 0 or link.len > 255) continue;
 
         // Title fallback: derive from the link slug.
         var title_buf: [320]u8 = undefined;
@@ -3143,9 +3188,7 @@ fn parseSearchResults(html: []const u8, gen: u32, start_hint: usize) usize {
         if (title_raw.len > 0) {
             title = title_buf[0..decodeEntities(title_raw, &title_buf)];
         } else {
-            const prefix = "https://readallcomics.com/";
-            const tail = if (link.len > prefix.len) std.mem.trimEnd(u8, link[prefix.len..], "/") else link;
-            title = tail;
+            title = std.mem.trim(u8, link[base.len..], "/");
         }
         title = std.mem.trim(u8, title, " \t\r\n");
         if (title.len == 0) continue;
@@ -3798,24 +3841,26 @@ pub fn renderContent() void {
             });
         }
 
+        const glyphs = icons.tvg.lucide;
         const sources = [_]browse_filters.Item{
-            .{ .id = @backingInt(Source.all), .label = "All", .presentation = .label },
-            .{ .id = @backingInt(Source.readallcomics), .label = "ReadAllComics", .presentation = .label },
-            .{ .id = @backingInt(Source.mangadex), .label = "MangaDex", .presentation = .label },
-            .{ .id = @backingInt(Source.weebcentral), .label = "Weeb Central", .presentation = .label, .visible = @import("../core/source_config.zig").has("weebcentral") },
-            .{ .id = @backingInt(Source.latestcomics), .label = "LatestComics", .presentation = .label, .visible = @import("../core/source_config.zig").has("latestcomics") },
-            .{ .id = @backingInt(Source.ysk), .label = "YSK Comics", .presentation = .label, .visible = @import("../core/source_config.zig").has("ysk") },
-            .{ .id = @backingInt(Source.xoxo), .label = "XOXO (experimental)", .presentation = .label, .visible = @import("../core/source_config.zig").has("xoxo") },
-            .{ .id = @backingInt(Source.imagecomics), .label = "Image Comics · free #1s", .presentation = .label, .visible = @import("../core/source_config.zig").has("imagecomics") },
-            .{ .id = @backingInt(Source.globalcomix), .label = "GlobalComix · free issues", .presentation = .label, .visible = @import("../core/source_config.zig").has("globalcomix") },
-            .{ .id = @backingInt(Source.comicbookplus), .label = "ComicBookPlus", .presentation = .label, .visible = @import("../core/source_config.zig").has("comicbookplus") },
-            .{ .id = @backingInt(Source.comicfury), .label = "ComicFury", .presentation = .label, .visible = @import("../core/source_config.zig").has("comicfury") },
-            .{ .id = @backingInt(Source.xkcd), .label = "xkcd archive", .presentation = .label, .visible = @import("../core/source_config.zig").has("xkcd") },
-            .{ .id = @backingInt(Source.smbc), .label = "SMBC recent", .presentation = .label, .visible = @import("../core/source_config.zig").has("smbc") },
-            .{ .id = @backingInt(Source.poorlydrawnlines), .label = "Poorly Drawn Lines", .presentation = .label, .visible = @import("../core/source_config.zig").has("poorlydrawnlines") },
-            .{ .id = @backingInt(Source.mangathemesia), .label = "MangaThemesia", .presentation = .label },
-            .{ .id = @backingInt(Source.madara), .label = "Madara", .presentation = .label },
-            .{ .id = @backingInt(Source.suwayomi), .label = "Suwayomi", .presentation = .label, .visible = suwayomiBase() != null and suwayomiSourceId() != null },
+            sourceFilter(.all, "All", glyphs.@"layout-grid"),
+            sourceFilter(.readallcomics, "ReadAllComics", glyphs.@"book-open"),
+            sourceFilter(.mangadex, "MangaDex", glyphs.@"book-copy"),
+            sourceFilter(.weebcentral, "Weeb Central", glyphs.compass),
+            sourceFilter(.latestcomics, "LatestComics", glyphs.@"clock-3"),
+            sourceFilter(.ysk, "YSK Comics", glyphs.zap),
+            sourceFilter(.xoxo, "XOXO (experimental)", glyphs.@"flask-conical"),
+            sourceFilter(.imagecomics, "Image Comics · free #1s", glyphs.images),
+            sourceFilter(.globalcomix, "GlobalComix · free issues", glyphs.globe),
+            sourceFilter(.comicbookplus, "ComicBookPlus", glyphs.@"library-big"),
+            sourceFilter(.comicfury, "ComicFury", glyphs.@"pen-tool"),
+            sourceFilter(.xkcd, "xkcd archive", glyphs.@"pen-line"),
+            sourceFilter(.smbc, "SMBC recent", glyphs.newspaper),
+            sourceFilter(.poorlydrawnlines, "Poorly Drawn Lines", glyphs.brush),
+            sourceFilter(.mangathemesia, "MangaThemesia", glyphs.@"panels-top-left"),
+            sourceFilter(.madara, "Madara", glyphs.@"book-text"),
+            sourceFilter(.heancms, "HeanCms", glyphs.layers),
+            sourceFilter(.suwayomi, "Suwayomi", glyphs.server),
         };
         if (bar.menu(@src(), .{ .items = &sources, .selected = @backingInt(active_source.load(.acquire)) })) |id| {
             const source: Source = @fromBackingInt(@intCast(id));
@@ -5194,6 +5239,56 @@ test "Browse regression closing a comic cancels a queued open" {
     try std.testing.expect(state.app.comic.pending_load.load(.acquire));
     try std.testing.expect(!state.app.comic.pending_close.load(.acquire));
     try std.testing.expectEqualStrings("https://comic.test/new", state.app.comic.pending_load_url[0..state.app.comic.pending_load_len]);
+}
+
+test "Browse regression MangaDex receives one identifying User-Agent" {
+    const io = @import("../core/io_global.zig");
+    const native_http = @import("../core/http_std.zig");
+    const agent = @import("../core/app_meta.zig").user_agent_with_url;
+    workers.init();
+    defer workers.finishShutdown();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var listener = try address.listen(io.io(), .{ .reuse_address = true });
+    defer listener.deinit(io.io());
+    const Fixture = struct {
+        fn serve(server: *std.Io.net.Server) void {
+            const socket = server.accept(io.io()) catch return;
+            defer socket.close(io.io());
+            var input: [4096]u8 = undefined;
+            var reader = socket.reader(io.io(), &input);
+            const line = reader.interface.takeDelimiterInclusive('\n') catch return;
+            if (!std.mem.startsWith(u8, line, "GET /manga ")) return;
+            var agents: usize = 0;
+            var identified = false;
+            while (true) {
+                const header = reader.interface.takeDelimiterInclusive('\n') catch return;
+                if (std.mem.eql(u8, header, "\r\n")) break;
+                const colon = std.mem.indexOfScalar(u8, header, ':') orelse continue;
+                if (!std.ascii.eqlIgnoreCase(header[0..colon], "user-agent")) continue;
+                agents += 1;
+                identified = std.mem.eql(u8, std.mem.trim(u8, header[colon + 1 ..], " \t\r\n"), agent);
+            }
+            var output: [1024]u8 = undefined;
+            var writer = socket.writer(io.io(), &output);
+            writer.interface.writeAll(if (agents == 1 and identified)
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            else
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") catch return;
+            writer.interface.flush() catch {};
+        }
+    };
+    var fixture = try io.io().concurrent(Fixture.serve, .{&listener});
+    defer _ = fixture.cancel(io.io());
+    var url_buf: [128]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/manga", .{listener.socket.address.getPort()});
+    var body: [32]u8 = undefined;
+    var headers: [1024]u8 = undefined;
+    const result = native_http.request(url, &body, &headers, .{
+        .user_agent = pure.userAgentFor("https://api.mangadex.org/manga", agent),
+        .timeout_secs = 2,
+    });
+    try std.testing.expectEqual(@as(u16, 200), result.status);
+    try std.testing.expectEqualStrings("ok", result.body);
 }
 
 test "Comic catalog action copies rendered identity before result replacement" {
