@@ -753,6 +753,96 @@ pub fn renderGrid() !void {
                         .gravity_y = 0.5,
                     });
 
+                    if (p.is_torrent and (!p.torrent_is_ready or p.is_buffering_paused)) {
+                        // Background darkener overlay
+                        var dim_box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .both, .background = true, .color_fill = @import("color_compat.zig").wrap(theme.colors.overlay), .corners = theme.dims.rad_sm });
+                        dim_box.deinit();
+
+                        var o_lay = dvui.overlay(@src(), .{ .id_extra = i, .expand = .both });
+                        defer o_lay.deinit();
+
+                        // Borderless elevated panel — separated from the dim backdrop by
+                        // its fill tier and whitespace alone (no glass outline).
+                        var loading_box = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = i, .gravity_y = 0.5, .gravity_x = 0.5, .background = true, .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated), .padding = theme.dims.pad_lg, .margin = dvui.Rect.all(theme.spacing.xl), .corners = theme.dims.rad_lg, .min_size_content = .{ .w = 320, .h = 10 } });
+
+                        var t_name: [256]u8 = @splat(0);
+                        c.mpv.torrent_get_name(state.torrentSession(), p.current_torrent_id, &t_name, 256);
+                        const name_len = std.mem.indexOfScalar(u8, &t_name, 0) orelse 255;
+
+                        // Torrent name is untrusted metadata (non-UTF-8 / truncated
+                        // mid-codepoint at the 256-byte cap) — validate before dvui.
+                        _ = dvui.label(@src(), "{s}", .{@import("../core/text.zig").safeUtf8(t_name[0..name_len])}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary), .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = 0 } });
+
+                        var buf_pct: f32 = 0;
+                        var dl_rate: i32 = 0;
+                        var peers: i32 = 0;
+                        var buf_path: [512]u8 = undefined;
+
+                        if (p.current_torrent_id >= 0) {
+                            _ = c.mpv.torrent_poll(state.torrentSession(), p.current_torrent_id, p.selected_file_idx, &buf_path, 512, &buf_pct, &dl_rate, &peers);
+                        }
+
+                        const is_dead = p.metadata_start_time > 0 and @import("../core/io_global.zig").timestamp() - p.metadata_start_time > 15 and peers == 0 and !p.has_metadata;
+
+                        if (is_dead) {
+                            // Transient failure — danger as text only, no resting fill.
+                            _ = dvui.label(@src(), "Dead torrent", .{}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.danger), .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = 0 } });
+                            _ = dvui.label(@src(), "No peers found after 15 seconds.", .{}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary), .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = 0 } });
+                            if (dvui.button(@src(), "Close Stream", .{}, .{
+                                .tag = if (@import("builtin").is_test and i == 0) "dead-torrent-close" else null,
+                                .color_fill = @import("color_compat.zig").wrap(theme.transparent),
+                                .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
+                                .color_fill_press = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
+                                .color_text = @import("color_compat.zig").wrap(theme.colors.danger),
+                                .border = dvui.Rect.all(0),
+                                .corners = theme.dims.rad_sm,
+                            })) {
+                                // The transfer may already be gone. Close the player either way.
+                                _ = transfers.deleteTorrentById(p.current_torrent_id);
+                                state.app.fullscreen_player_idx = null;
+                                state.app.pending_remove_player_idx = @intCast(i);
+                                dvui.refresh(null, @src(), null);
+                            }
+                        } else {
+                            const dr_mb = @as(f32, @floatFromInt(dl_rate)) / (1024.0 * 1024.0);
+                            var status_lb: [128]u8 = undefined;
+                            if (@import("opal-fmt").bufPrintZ(&status_lb, "Downloading: {d:.1} MB/s | {d} Peers", .{ dr_mb, peers })) |msg| {
+                                _ = dvui.label(@src(), "{s}", .{msg}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary), .margin = .{ .y = theme.spacing.sm } });
+                            } else |_| {}
+
+                            // Show readiness, NOT whole-torrent progress.
+                            //
+                            // The old bar read 11% while the bytes the demuxer was
+                            // actually blocked on (the container index at the END of
+                            // the file) were at 0% — so it counted up encouragingly
+                            // and playback never began. stream_gate reports progress
+                            // against the head + index windows that actually gate the
+                            // start, so 100% here means "it will now play".
+                            const gate = @import("../player/stream_gate.zig");
+                            const gated = p.current_torrent_id >= 0 and p.selected_file_idx >= 0 and
+                                gate.hasPlan(p.current_torrent_id, p.selected_file_idx);
+
+                            const shown: f32 = if (gated)
+                                @as(f32, @floatFromInt(gate.bufferPercent(p.current_torrent_id, p.selected_file_idx))) / 100.0
+                            else
+                                buf_pct;
+
+                            var prog_lb: [64]u8 = undefined;
+                            const label: []const u8 = if (gated) "Buffering" else "Buffer";
+                            if (@import("opal-fmt").bufPrintZ(&prog_lb, "{s}: {d}%", .{ label, @as(i32, @intFromFloat(shown * 100.0)) })) |msg| {
+                                components.ProgressBar(@src(), shown, msg, i);
+                            } else |_| {}
+                        }
+
+                        loading_box.deinit();
+                    } else if (p.is_buffering_paused) {
+                        var loading_box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .gravity_y = 0.5, .gravity_x = 0.5, .background = true, .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated), .padding = theme.dims.pad_md, .corners = theme.dims.rad_md });
+                        _ = dvui.label(@src(), "Initializing network…", .{}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary) });
+                        loading_box.deinit();
+                    }
+
+                    // Process the torrent overlay first so its button gets the click
+                    // before the video surface can capture it for pause or window drag.
                     // Raw click-on-video handling. Guards matter here:
                     //  • compare against the PHYSICAL screen rect — me.p is
                     //    physical; img_wd.rect is parent-local (they only
@@ -838,89 +928,6 @@ pub fn renderGrid() !void {
                                 }
                             }
                         }
-                    }
-
-                    if (p.is_torrent and (!p.torrent_is_ready or p.is_buffering_paused)) {
-                        // Background darkener overlay
-                        var dim_box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .both, .background = true, .color_fill = @import("color_compat.zig").wrap(theme.colors.overlay), .corners = theme.dims.rad_sm });
-                        dim_box.deinit();
-
-                        var o_lay = dvui.overlay(@src(), .{ .id_extra = i, .expand = .both });
-                        defer o_lay.deinit();
-
-                        // Borderless elevated panel — separated from the dim backdrop by
-                        // its fill tier and whitespace alone (no glass outline).
-                        var loading_box = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = i, .gravity_y = 0.5, .gravity_x = 0.5, .background = true, .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated), .padding = theme.dims.pad_lg, .margin = dvui.Rect.all(theme.spacing.xl), .corners = theme.dims.rad_lg, .min_size_content = .{ .w = 320, .h = 10 } });
-
-                        var t_name: [256]u8 = undefined;
-                        c.mpv.torrent_get_name(state.torrentSession(), p.current_torrent_id, &t_name, 256);
-                        const name_len = std.mem.indexOfScalar(u8, &t_name, 0) orelse 255;
-
-                        // Torrent name is untrusted metadata (non-UTF-8 / truncated
-                        // mid-codepoint at the 256-byte cap) — validate before dvui.
-                        _ = dvui.label(@src(), "{s}", .{@import("../core/text.zig").safeUtf8(t_name[0..name_len])}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary), .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = 0 } });
-
-                        var buf_pct: f32 = 0;
-                        var dl_rate: i32 = 0;
-                        var peers: i32 = 0;
-                        var buf_path: [512]u8 = undefined;
-
-                        if (p.current_torrent_id >= 0) {
-                            _ = c.mpv.torrent_poll(state.torrentSession(), p.current_torrent_id, p.selected_file_idx, &buf_path, 512, &buf_pct, &dl_rate, &peers);
-                        }
-
-                        const is_dead = p.metadata_start_time > 0 and @import("../core/io_global.zig").timestamp() - p.metadata_start_time > 15 and peers == 0 and !p.has_metadata;
-
-                        if (is_dead) {
-                            // Transient failure — danger as text only, no resting fill.
-                            _ = dvui.label(@src(), "Dead torrent", .{}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.danger), .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = 0 } });
-                            _ = dvui.label(@src(), "No peers found after 15 seconds.", .{}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary), .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = 0 } });
-                            if (dvui.button(@src(), "Close Stream", .{}, .{
-                                .color_fill = @import("color_compat.zig").wrap(theme.transparent),
-                                .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
-                                .color_fill_press = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
-                                .color_text = @import("color_compat.zig").wrap(theme.colors.danger),
-                                .border = dvui.Rect.all(0),
-                                .corners = theme.dims.rad_sm,
-                            })) {
-                                _ = transfers.deleteTorrentById(p.current_torrent_id);
-                            }
-                        } else {
-                            const dr_mb = @as(f32, @floatFromInt(dl_rate)) / (1024.0 * 1024.0);
-                            var status_lb: [128]u8 = undefined;
-                            if (@import("opal-fmt").bufPrintZ(&status_lb, "Downloading: {d:.1} MB/s | {d} Peers", .{ dr_mb, peers })) |msg| {
-                                _ = dvui.label(@src(), "{s}", .{msg}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary), .margin = .{ .y = theme.spacing.sm } });
-                            } else |_| {}
-
-                            // Show readiness, NOT whole-torrent progress.
-                            //
-                            // The old bar read 11% while the bytes the demuxer was
-                            // actually blocked on (the container index at the END of
-                            // the file) were at 0% — so it counted up encouragingly
-                            // and playback never began. stream_gate reports progress
-                            // against the head + index windows that actually gate the
-                            // start, so 100% here means "it will now play".
-                            const gate = @import("../player/stream_gate.zig");
-                            const gated = p.current_torrent_id >= 0 and p.selected_file_idx >= 0 and
-                                gate.hasPlan(p.current_torrent_id, p.selected_file_idx);
-
-                            const shown: f32 = if (gated)
-                                @as(f32, @floatFromInt(gate.bufferPercent(p.current_torrent_id, p.selected_file_idx))) / 100.0
-                            else
-                                buf_pct;
-
-                            var prog_lb: [64]u8 = undefined;
-                            const label: []const u8 = if (gated) "Buffering" else "Buffer";
-                            if (@import("opal-fmt").bufPrintZ(&prog_lb, "{s}: {d}%", .{ label, @as(i32, @intFromFloat(shown * 100.0)) })) |msg| {
-                                components.ProgressBar(@src(), shown, msg, i);
-                            } else |_| {}
-                        }
-
-                        loading_box.deinit();
-                    } else if (p.is_buffering_paused) {
-                        var loading_box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .gravity_y = 0.5, .gravity_x = 0.5, .background = true, .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated), .padding = theme.dims.pad_md, .corners = theme.dims.rad_md });
-                        _ = dvui.label(@src(), "Initializing network…", .{}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary) });
-                        loading_box.deinit();
                     }
 
                     // The dedicated Player page already has a media-close action

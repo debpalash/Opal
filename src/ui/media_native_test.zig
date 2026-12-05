@@ -48,7 +48,7 @@ test "Native media offline SDL fixture: wallpaper preview reuses its decoder acr
 }
 var fixture_player: ?*player.MediaPlayer = null;
 var draw_count: usize = 0;
-var mode: enum { dock, player, more, playlist, torrent, torrent_loading, file_loading, torrent_playing, torrent_playing_unified, youtube, podcast_missing } = .dock;
+var mode: enum { dock, player, more, playlist, torrent, torrent_loading, file_loading, torrent_playing, torrent_playing_unified, youtube, podcast_missing, dead_torrent } = .dock;
 
 fn torrentPlayingFixture() bool {
     return mode == .torrent_playing or mode == .torrent_playing_unified;
@@ -343,6 +343,61 @@ test "Native media offline SDL fixture" {
             try capture.capture(size[0], size[1], @tagName(view), setup, draw, cleanup);
         }
     }
+}
+
+fn setupDeadTorrent() !void {
+    mode = .dead_torrent;
+    state.app.router = .{ .current = .browse };
+    try setup();
+    const p = fixture_player.?;
+    try std.testing.expect(state.torrentSession() == null);
+    p.current_torrent_id = 42;
+    p.selected_file_idx = -1;
+    p.is_torrent = true;
+    p.is_loading = true;
+    p.has_metadata = false;
+    p.metadata_start_time = clock.timestamp() - 16;
+    p.current_url_len = 0;
+    state.app.fullscreen_player_idx = 0;
+}
+
+fn drawDeadTorrent() !void {
+    draw_count += 1;
+    if (draw_count == 1) {
+        const black: [16]dvui.Color.PMA = @splat(.{ .r = 0, .g = 0, .b = 0, .a = 255 });
+        fixture_player.?.texture = try dvui.textureCreate(&black, .{ .width = 4, .height = 4, .format = .rgba_32, .interpolation = .linear, .wrap_u = .clamp, .wrap_v = .clamp });
+    }
+    if (draw_count == 5) {
+        const button = dvui.tagGet("dead-torrent-close") orelse return error.CloseStreamButtonMissing;
+        try std.testing.expect(button.visible and !button.rect.empty());
+        const window = dvui.currentWindow();
+        _ = try window.addEventMouseMotion(.{ .pt = button.rect.center() });
+        _ = try window.addEventMouseButton(.left, .press);
+        _ = try window.addEventMouseButton(.left, .release);
+    }
+    if (draw_count == 6) {
+        const frame = fixture_player.?.texture.?;
+        @import("../app_services.zig").tickPlayers();
+        try std.testing.expectEqual(@as(usize, 0), state.app.players.items.len);
+        fixture_player = null;
+        dvui.textureDestroyLater(frame);
+        try std.testing.expectEqual(.browse, state.app.router.current);
+        try std.testing.expectEqual(@as(?usize, null), state.app.fullscreen_player_idx);
+    }
+    @import("components.zig").beginFrame();
+    try @import("grid.zig").renderGrid();
+}
+
+fn cleanupDeadTorrent() void {
+    if (fixture_player) |p| if (p.texture) |frame| dvui.textureDestroyLater(frame);
+    state.app.pending_remove_player_idx = -1;
+    state.app.fullscreen_player_idx = null;
+    state.app.router = .{};
+    cleanup();
+}
+
+test "Native media offline SDL fixture: Close Stream dismisses a dead torrent" {
+    try capture.capture(640, 480, "dead-torrent-close", setupDeadTorrent, drawDeadTorrent, cleanupDeadTorrent);
 }
 
 // Opt-in documentation captures use the production shell, video surface and
