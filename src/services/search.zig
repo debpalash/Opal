@@ -208,10 +208,16 @@ fn resolveDetailWorker(request: DetailResolveRequest) void {
 
 /// Apply a detail-page result only to the exact player/load that requested it.
 /// Worker threads never dereference MediaPlayer or mutate navigation state.
-pub fn drainResolvedTorrentDetail() void {
+fn drainResolvedTorrentDetail() void {
     if (!detail_resolve_ready.load(.acquire)) return;
     detail_resolve_lock.lock();
     if (!detail_resolve_ready.load(.acquire)) {
+        detail_resolve_lock.unlock();
+        return;
+    }
+    if (detail_resolve_publication.torrent_file != null and state.torrentSession() == null and
+        detail_resolve_publication.generation == detail_resolve_generation.load(.acquire))
+    {
         detail_resolve_lock.unlock();
         return;
     }
@@ -293,6 +299,7 @@ pub fn popPendingTorrentForTest() ?PendingTorrentOpen {
 }
 /// Owner-frame pump: worker requests are admitted before any player traversal.
 pub fn flushPendingTorrentOpen() void {
+    drainResolvedTorrentDetail();
     state.drainPendingPlay();
     if (state.torrentSession() == null or !pending_torrent_ready.load(.acquire)) return;
     const pending = popPendingTorrentOpen() orelse return;
